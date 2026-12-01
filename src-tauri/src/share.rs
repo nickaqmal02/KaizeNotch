@@ -5,7 +5,7 @@
 // and a private secret. The secret lives in the system's credential store (Windows Credential Manager,
 // macOS Keychain); the share id and link live in share.json next to the data. Every upload sends the
 // secret; the server keeps only its hash. Only the report summary is sent (no raw sessions), at most
-// every 15 minutes and only when it changed.
+// about once a minute and only when it changed.
 
 use crate::report;
 use crate::store::{write_atomic, Store};
@@ -17,7 +17,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 pub const KEYRING_SERVICE: &str = "KaizeNotch.share";
-pub const MIN_INTERVAL_SECS: i64 = 15 * 60;
+// The shortest time between two uploads. The service refuses anything under a minute, so a little
+// over that: a change shows on the web within about a minute, and several quick changes (five
+// prayers ticked in a row) go up together in the next upload instead of one each.
+pub const MIN_INTERVAL_SECS: i64 = 65;
 
 // Where the share service lives. KAIZENOTCH_API overrides it (testing); https only, or a local server.
 pub const DEFAULT_API: &str =
@@ -353,7 +356,7 @@ impl Share {
                 );
                 None
             }
-            Err(ShareError::TooSoon) => Some(Duration::from_secs(90)),
+            Err(ShareError::TooSoon) => Some(Duration::from_secs(30)),
             Err(e) => {
                 self.inner.lock().unwrap().last_error = Some(e.message());
                 None
