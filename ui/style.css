@@ -260,6 +260,117 @@ button, input, select { font: inherit; color: inherit; }
 .form input[type=text], .form select { transition: border-color .2s ease, box-shadow .2s ease; }
 .form input[type=text]:focus, .form select:focus { box-shadow: 0 0 0 3px rgba(89, 166, 255, .22); }
 
+/* ================= Detail: pictures, rings, depth =================
+   Each tile has its category's picture inside a ring that fills with today's progress.
+   Surfaces have a light top edge and a soft gradient so they read as raised, not flat. */
+@property --p { syntax: "<number>"; inherits: true; initial-value: 0; }
+
+/* --- the progress ring (tiles, the status row, the add tile) --- */
+.ring {
+  --size: 30px; --thick: 2.5px;
+  flex: none; width: var(--size); height: var(--size); border-radius: 50%; position: relative;
+  display: grid; place-items: center;
+  background: conic-gradient(var(--c) calc(var(--p) * 1%), rgba(255, 255, 255, .1) 0);
+  transition: --p .6s var(--smooth);
+}
+.ring .ico {
+  width: calc(var(--size) - 2 * var(--thick)); height: calc(var(--size) - 2 * var(--thick)); border-radius: 50%;
+  display: grid; place-items: center;
+  background: color-mix(in srgb, var(--c) 20%, #181a21);
+  color: color-mix(in srgb, var(--c) 70%, #fff);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1);
+}
+.ring svg { width: 14px; height: 14px; }
+.ring.big { --size: 40px; --thick: 3px; }
+.ring.big svg { width: 18px; height: 18px; }
+
+/* --- tiles --- */
+.grid { gap: 8px; }
+.tile {
+  min-height: 86px; padding: 10px 10px 9px; gap: 6px; justify-content: flex-start;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .085), rgba(255, 255, 255, .035));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), inset 0 0 0 1px rgba(255, 255, 255, .045);
+}
+.tile .name { margin-top: auto; font-size: 13px; letter-spacing: -.01em; }
+.tile .meta { font-size: 10.5px; gap: 5px; flex-wrap: wrap; row-gap: 0; font-variant-numeric: tabular-nums; }
+.tile .meta i { width: 2.5px; height: 2.5px; border-radius: 50%; background: currentColor; opacity: .6; flex: none; }
+.tile .corner { top: 7px; right: 7px; }
+.tile .corner button { background: rgba(20, 22, 28, .92); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1); }
+/* a habit that is done today: tinted, its ring full, a tick inside */
+.tile.done { background: linear-gradient(180deg, color-mix(in srgb, var(--c) 20%, transparent), color-mix(in srgb, var(--c) 7%, transparent)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1), inset 0 0 0 1px color-mix(in srgb, var(--c) 30%, transparent); }
+.tile.done .ring .ico { background: var(--c); color: #fff; }
+.tile.done .ring svg { width: 13px; height: 13px; }
+.tile.done .meta { color: color-mix(in srgb, var(--c) 45%, #fff); }
+.tile.running { background: linear-gradient(180deg, color-mix(in srgb, var(--c) 26%, transparent), color-mix(in srgb, var(--c) 9%, transparent)); }
+.tile.running .ring .ico { animation: breathe-soft 2.4s ease-in-out infinite; }
+@keyframes breathe-soft { 0%, 100% { transform: none; } 50% { transform: scale(.9); } }
+.tile:hover .ring .ico { color: #fff; }
+.grid.enter .ring { animation: ring-fill .9s var(--smooth) backwards; animation-delay: calc(var(--i, 0) * 38ms + 200ms); }
+@keyframes ring-fill { from { --p: 0; } }
+/* the add tile: a dashed ring with a plus */
+.tile.add { flex-direction: column; gap: 7px; font-size: inherit; min-height: 86px; border-color: rgba(255, 255, 255, .13); box-shadow: none; }
+.tile.add .ring { background: none; border: 1.5px dashed rgba(255, 255, 255, .28); color: var(--muted); transition: transform .3s var(--spring), border-color .2s, color .2s; }
+.tile.add .meta { font-size: 10.5px; }
+.tile.add:hover { background: rgba(255, 255, 255, .05); }
+.tile.add:hover .ring { transform: rotate(90deg); border-color: rgba(255, 255, 255, .6); color: var(--text); }
+
+/* --- tabs: one track, the chosen tab raised, each with its picture --- */
+.tabs { gap: 2px; padding: 3px; border-radius: 999px; background: rgba(0, 0, 0, .28); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .05); }
+.tab { padding: 4px 10px 4px 8px; gap: 5px; }
+.tab .swatch { width: 13px; height: 13px; border-radius: 0; background: none; color: color-mix(in srgb, var(--c) 75%, #fff); display: grid; place-items: center; opacity: .75; }
+.tab .swatch svg { width: 13px; height: 13px; }
+.tab.on { background: linear-gradient(180deg, color-mix(in srgb, var(--c) 42%, transparent), color-mix(in srgb, var(--c) 24%, transparent)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), inset 0 0 0 1px color-mix(in srgb, var(--c) 50%, transparent), 0 2px 8px rgba(0, 0, 0, .3); }
+.tab.on .swatch { opacity: 1; color: #fff; box-shadow: none; filter: drop-shadow(0 0 4px var(--c)); }
+.tab.add { padding: 4px 8px; }
+.tab.add svg { width: 11px; height: 11px; }
+.tab [data-act=rmcat] { margin-left: 2px; width: 15px; height: 15px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; line-height: 1; background: rgba(0, 0, 0, .25); }
+.tab [data-act=rmcat]:hover { background: var(--red); color: #fff; }
+.grip { letter-spacing: -1px; opacity: .7; }
+.quit { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); background: rgba(255, 255, 255, .04); }
+
+/* --- the running session: tinted by its category, the ring is the time gone --- */
+.status {
+  gap: 12px; padding: 9px 10px 9px 10px; border-radius: 16px;
+  background: linear-gradient(100deg, color-mix(in srgb, var(--c) 30%, transparent), color-mix(in srgb, var(--c) 6%, rgba(255, 255, 255, .05)) 70%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1), inset 0 0 0 1px color-mix(in srgb, var(--c) 32%, transparent);
+}
+.status .ring { transition: --p 1s linear; }
+.status .label { line-height: 1.35; }
+.status .label small { font-size: 11px; }
+.status .clock { font-size: 24px; letter-spacing: -.02em; }
+.status.soon { --c: var(--orange) !important; }
+.status.final { --c: var(--red) !important; }
+.round { width: 32px; height: 32px; background: rgba(255, 255, 255, .12); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12); }
+
+/* --- the pill: a hair-thin line along the bottom shows how far the session is --- */
+#pill .prog { position: absolute; left: 0; bottom: 0; height: 2px; width: calc(var(--p) * 1%); background: var(--c, var(--green)); border-radius: 0 2px 2px 0; opacity: .9; transition: width 1s linear; pointer-events: none; }
+#pill.soon .prog { background: var(--orange); }
+#pill.final .prog { background: var(--red); }
+#pill .name { letter-spacing: -.01em; }
+
+/* --- forms: raised cards with clearer fields --- */
+.form { gap: 9px; padding: 12px; border-radius: 16px; background: linear-gradient(180deg, rgba(255, 255, 255, .075), rgba(255, 255, 255, .035)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), inset 0 0 0 1px rgba(255, 255, 255, .05); }
+.form .row > span:first-child { font-weight: 600; font-size: 11px; letter-spacing: .02em; }
+.form input[type=text], .form select { padding: 6px 9px; border-radius: 9px; background: rgba(0, 0, 0, .4); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .4); }
+.form .actions { padding-top: 2px; }
+.step { gap: 4px; background: rgba(0, 0, 0, .3); border-radius: 999px; padding: 2px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06); }
+.step button { width: 22px; height: 22px; padding: 0; display: grid; place-items: center; font-size: 14px; line-height: 1; }
+.pillbtn { padding: 6px 13px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1); }
+.pillbtn.primary { background: linear-gradient(180deg, #52cf63, #37ad48); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35); }
+.pillbtn.danger { box-shadow: none; }
+.choices button { padding: 7px 13px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1), inset 0 0 0 1px color-mix(in srgb, var(--c) 35%, transparent); }
+input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
+
+/* --- the footer: set apart by a line, today's total in a chip, small pictures on the links --- */
+.foot { padding-top: 9px; border-top: 1px solid rgba(255, 255, 255, .07); }
+.foot > span:first-child { display: flex; align-items: center; gap: 8px; }
+.foot .chip { font-weight: 600; color: var(--text); background: rgba(255, 255, 255, .08); border-radius: 999px; padding: 3px 9px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08); font-variant-numeric: tabular-nums; }
+.foot .links { gap: 4px; }
+.foot button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 999px; }
+.foot button svg { width: 11px; height: 11px; }
+.foot button:hover { background: rgba(255, 255, 255, .08); }
+.foot .update { background: rgba(63, 186, 80, .14); }
+
 /* people who ask their system for less motion get none of it */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

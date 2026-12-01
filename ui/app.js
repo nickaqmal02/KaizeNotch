@@ -42,8 +42,33 @@ const ICON = {
   skip: '<svg viewBox="0 0 16 16"><path d="M3 2.5v11l7-5.5zM11 2.5h2.5v11H11z" fill="currentColor"/></svg>',
   check: '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   pencil: '<svg viewBox="0 0 16 16"><path d="M2.5 13.5l.6-3 7.6-7.6 2.4 2.4-7.6 7.6zM9.6 4l2.4 2.4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/></svg>',
+  cup: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6h8v3.5A3.5 3.5 0 0 1 7.5 13h-1A3.5 3.5 0 0 1 3 9.5zM11 7h1a1.8 1.8 0 0 1 0 3.6h-1M5.5 2v2M8.5 2v2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  plus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  share: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V2.5M5 5l3-3 3 3M3.5 8.5V13h9V8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  chart: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13V8.5M8 13V3M13 13V6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   close: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
 };
+
+// One small picture per category (the names come with the categories: book, walk, moon, drop, star...)
+const CAT_ICON = {
+  book: '<path d="M8 4.3C6.8 3.4 5 3 2.5 3v9c2.5 0 4.3.4 5.5 1.3 1.2-.9 3-1.3 5.5-1.3V3C11 3 9.2 3.4 8 4.3zM8 4.3v9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>',
+  walk: '<circle cx="9.6" cy="2.9" r="1.5" fill="currentColor"/><path d="M9.1 5.9L6.2 7.3l-.6 2.4M9.1 5.9l.9 3.4 2.6 1.1M10 9.3l-1.6 2.6-3 1.4M10 9.3l1.5 4.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
+  moon: '<path d="M12.8 9.9A5.6 5.6 0 0 1 6.1 3.2a5.6 5.6 0 1 0 6.7 6.7z" fill="currentColor"/>',
+  drop: '<path d="M8 1.8S3.8 6.6 3.8 9.6a4.2 4.2 0 0 0 8.4 0C12.2 6.6 8 1.8 8 1.8z" fill="currentColor"/>',
+  star: '<path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .8 4.3L8 11.5l-3.9 2.1.8-4.3-3.1-3 4.3-.6z" fill="currentColor"/>',
+  flame: '<path d="M8 1.5c.5 2.5 3.6 4 3.6 7.4a3.6 3.6 0 0 1-7.2 0c0-1.4.8-2.5 1.5-3.2.2 1 .7 1.6 1.2 1.7C7 5.9 7 3.5 8 1.5z" fill="currentColor"/>',
+  leaf: '<path d="M13.2 2.8C7 2.8 3.4 5.9 3.4 10c0 1 .3 1.8.7 2.4 1.8-3.9 4.4-5.9 6.9-6.9-2.2 1.5-4.5 4-5.7 7.5.5.2 1.1.3 1.8.3 4 0 6.1-4 6.1-10.5z" fill="currentColor"/>',
+  heart: '<path d="M8 13.6S2.4 10.1 2.4 6.2A3.1 3.1 0 0 1 8 4.5a3.1 3.1 0 0 1 5.6 1.7c0 3.9-5.6 7.4-5.6 7.4z" fill="currentColor"/>',
+  bolt: '<path d="M9.2 1.5L3.6 9h3.9l-.9 5.5L12.4 7H8.4z" fill="currentColor"/>',
+  music: '<path d="M6 12.4a1.8 1.8 0 1 1-1.1-1.6V3.6l7.1-1.6v8.4a1.8 1.8 0 1 1-1.1-1.6V5L6 6.1z" fill="currentColor"/>',
+};
+const catIcon = (key) => `<svg viewBox="0 0 16 16" aria-hidden="true">${CAT_ICON[cat(key).icon] || CAT_ICON.star}</svg>`;
+// How far the running pomodoro or break is, 0 to 100
+function progress() {
+  if (run) return Math.max(0, Math.min(100, 100 * (1 - run.remaining / (run.planned * 60))));
+  if (rest) return Math.max(0, Math.min(100, 100 * (1 - rest.remaining / rest.total)));
+  return 0;
+}
 
 // ---------- helpers ----------
 function clock(sec) {
@@ -130,7 +155,7 @@ async function stop(completed) {
     chime(false);
     const s = subjectNamed(r.name);
     const brk = s ? s.breakMinutes : 5;
-    if (brk > 0) rest = { name: r.name, endAt: Date.now() + brk * 60000, remaining: brk * 60, paused: false };
+    if (brk > 0) rest = { name: r.name, endAt: Date.now() + brk * 60000, remaining: brk * 60, total: brk * 60, paused: false };
     else flash("✓ " + label);
   }
   render();
@@ -257,11 +282,14 @@ function urgencyClass() {
 function renderPill() {
   const pill = $("#pill");
   pill.className = urgencyClass();
+  pill.style.setProperty("--p", progress());
   if (run) {
-    const c = cat(run.category).color;
-    pill.innerHTML = `<span class="sheen"></span><span class="dot live" style="background:${c}"></span><span class="name">${esc(run.detail || run.name)}</span><span class="clock">${clock(run.remaining)}</span>${run.paused ? '<span class="muted">paused</span>' : ""}`;
+    const c = esc(cat(run.category).color);
+    pill.style.setProperty("--c", cat(run.category).color);
+    pill.innerHTML = `<span class="sheen"></span><span class="prog"></span><span class="dot live" style="background:${c}"></span><span class="name">${esc(run.detail || run.name)}</span><span class="clock">${clock(run.remaining)}</span>${run.paused ? '<span class="muted">paused</span>' : ""}`;
   } else if (rest) {
-    pill.innerHTML = `<span class="sheen"></span><span class="dot live" style="background:var(--blue)"></span><span class="muted">Break</span><span class="clock">${clock(rest.remaining)}</span>`;
+    pill.style.setProperty("--c", "var(--blue)");
+    pill.innerHTML = `<span class="sheen"></span><span class="prog"></span><span class="dot live" style="background:var(--blue)"></span><span class="muted">Break</span><span class="clock">${clock(rest.remaining)}</span>`;
   } else if (ui.flash) {
     pill.innerHTML = `<span class="flash">${esc(ui.flash)}</span>`;
   } else {
@@ -272,7 +300,8 @@ function renderPill() {
 function statusHTML() {
   if (run) {
     const u = urgency();
-    return `<div class="status ${u}${run.remaining <= 10 && !run.paused ? " last10" : ""}" style="--c:${cat(run.category).color}">
+    return `<div class="status ${u}${run.remaining <= 10 && !run.paused ? " last10" : ""}" style="--c:${esc(cat(run.category).color)};--p:${progress()}">
+      <span class="ring big"><span class="ico">${catIcon(run.category)}</span></span>
       <div class="label">${esc(run.name)}${run.detail ? ` <small>· ${esc(run.detail)}</small>` : ""}<br><small>${run.paused ? "Paused" : "Focus"}: ${run.planned} min</small></div>
       <div class="clock" data-clock>${clock(run.remaining)}</div>
       <button class="round" data-act="pause" title="${run.paused ? "Resume" : "Pause"}">${run.paused ? ICON.play : ICON.pause}</button>
@@ -280,7 +309,8 @@ function statusHTML() {
     </div>`;
   }
   if (rest) {
-    return `<div class="status rest">
+    return `<div class="status rest" style="--c:var(--blue);--p:${progress()}">
+      <span class="ring big"><span class="ico">${ICON.cup}</span></span>
       <div class="label">Break after ${esc(rest.name)}<br><small>Stand up, drink water</small></div>
       <div class="clock" data-clock>${clock(rest.remaining)}</div>
       <button class="round" data-act="pause" title="${rest.paused ? "Resume" : "Pause"}">${rest.paused ? ICON.play : ICON.pause}</button>
@@ -294,24 +324,29 @@ function tabsHTML() {
   const tabs = S.categories.map((c) => {
     const on = c.key === ui.tab;
     const x = on && !c.builtIn ? `<span data-act="rmcat" data-key="${esc(c.key)}" title="Remove this tab">×</span>` : "";
-    return `<button class="tab ${on ? "on" : ""}" style="--c:${esc(c.color)}" data-act="tab" data-key="${esc(c.key)}"><span class="swatch"></span>${esc(c.label)}${x}</button>`;
+    return `<button class="tab ${on ? "on" : ""}" style="--c:${esc(c.color)}" data-act="tab" data-key="${esc(c.key)}"><span class="swatch">${catIcon(c.key)}</span>${esc(c.label)}${x}</button>`;
   }).join("");
-  return `<div class="toprow"><span class="grip" data-drag title="Drag to move · double-click to put it back at the top centre">⠿</span><div class="tabs">${tabs}<button class="tab add" data-act="addcat" title="Add a category">+</button></div>
+  return `<div class="toprow"><span class="grip" data-drag title="Drag to move · double-click to put it back at the top centre">⠿</span><div class="tabs">${tabs}<button class="tab add" data-act="addcat" title="Add a category">${ICON.plus}</button></div>
     <button class="quit" data-act="askquit" title="Quit KaizeNotch">${ICON.close}</button></div>`;
 }
 
 function tileHTML(s, index) {
   const c = cat(s.category).color;
   const mins = S.todayMinutes[s.name] || 0;
-  const pct = Math.min(100, (mins / s.minutes) * 100);
+  // activities with choices fill by choices done today (all of them, or any one), the rest by minutes
+  const d0 = doneSet(), nOpt = (s.options || []).filter((o) => d0.has(s.name + "|" + o)).length;
+  const pct = s.options && s.options.length
+    ? Math.min(100, 100 * nOpt / (s.needsAll ? s.options.length : 1))
+    : Math.min(100, (mins / s.minutes) * 100);
   const isRunning = run && run.name === s.name;
   const done = s.isHabit && doneToday(s);
   const tick = s.isHabit ? `<button class="${done ? "done" : ""}" data-act="tick" data-name="${esc(s.name)}" title="Already did it">${ICON.check}</button>` : "";
-  return `<div class="tile ${isRunning ? "running" : ""}" role="button" tabindex="0" style="--c:${esc(c)};--i:${index}" data-act="tap" data-name="${esc(s.name)}">
+  // the ring around the picture is today's progress; a finished habit shows a tick in it
+  return `<div class="tile ${isRunning ? "running" : ""}${done ? " done" : ""}" role="button" tabindex="0" style="--c:${esc(c)};--i:${index};--p:${done ? 100 : pct}" data-act="tap" data-name="${esc(s.name)}">
     <span class="corner">${tick}<button data-act="edit" data-name="${esc(s.name)}" title="Edit">${ICON.pencil}</button></span>
+    <span class="ring"><span class="ico">${done ? ICON.check : catIcon(s.category)}</span></span>
     <span class="name">${esc(s.name)}</span>
-    <span class="meta">${done ? '<span class="ok">✓</span>' : ""}${timeLabel(mins)} today · ${s.minutes}m${s.options && s.options.length ? ` · ${s.options.length} choices` : ""}</span>
-    <span class="bar"><i style="width:${pct}%"></i></span>
+    <span class="meta">${timeLabel(mins)} today<i></i>${s.minutes}m${s.options && s.options.length ? `<i></i>${s.options.length} choices` : ""}</span>
   </div>`;
 }
 
@@ -381,11 +416,11 @@ function renderPanel() {
   const list = S.subjects.filter((s) => s.category === ui.tab);
   const add = ui.adding
     ? `<div class="tile add" style="padding:8px"><input type="text" id="newName" maxlength="${MAX_NAME}" placeholder="Name, then Enter" value="${esc(ui.newName)}" style="width:100%;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px;outline:none"></div>`
-    : `<button class="tile add" data-act="add" title="Add an activity">+</button>`;
-  const foot = ui.flash ? `<span class="flash">${esc(ui.flash)}</span>` : ui.problem ? `<span style="color:#ff8c85">${esc(ui.problem)}</span>` : `<span>${timeLabel(todayTotal())} today · v${esc(S.version || "?")}${update ? ` <button class="update" data-act="update" title="Open the download page. With Scoop: quit KaizeNotch, then scoop update; scoop update kaizenotch">v${esc(update)} is out ↗</button>` : ""}</span>`;
+    : `<button class="tile add" data-act="add" title="Add an activity"><span class="ring">${ICON.plus}</span><span class="meta">Add activity</span></button>`;
+  const foot = ui.flash ? `<span class="flash">${esc(ui.flash)}</span>` : ui.problem ? `<span style="color:#ff8c85">${esc(ui.problem)}</span>` : `<span><b class="chip">${timeLabel(todayTotal())} today</b>v${esc(S.version || "?")}${update ? ` <button class="update" data-act="update" title="Open the download page. With Scoop: quit KaizeNotch, then scoop update; scoop update kaizenotch">v${esc(update)} is out ↗</button>` : ""}</span>`;
   $("#panel").innerHTML = `${statusHTML()}${tabsHTML()}${formHTML()}
     <div class="grid${enterGrid ? " enter" : ""}">${list.map(tileHTML).join("")}${add}</div>
-    <div class="foot">${foot}<span class="links">${share.available ? `<button data-act="share">${share.state === "on" ? '<span class="live"></span>Sharing is on' : "Share on the web"}</button>` : ""}<button data-act="report">Open my report ↗</button></span></div>`;
+    <div class="foot">${foot}<span class="links">${share.available ? `<button data-act="share">${share.state === "on" ? '<span class="live"></span>Sharing is on' : ICON.share + "Share on the web"}</button>` : ""}<button data-act="report">${ICON.chart}Open my report</button></span></div>`;
   enterGrid = false;
   // forms and the status row animate in only when they are new, not on every redraw
   const form = document.querySelector("#panel .form"), status = document.querySelector("#panel .status");
@@ -428,11 +463,14 @@ function renderClockOnly() {
   if (!t0) return;
   const pill = $("#pill"), cls = urgencyClass();
   if (pill.className !== cls) pill.className = cls;          // only when it changes, so the motion is not restarted
+  const p = progress();
+  pill.style.setProperty("--p", p);
   const pc = pill.querySelector(".clock");
   if (pc) pc.textContent = clock(t0.remaining); else renderPill();
   const el = document.querySelector("[data-clock]");
   if (el) el.textContent = clock(t0.remaining);
   const st = document.querySelector("#panel .status");
+  if (st) st.style.setProperty("--p", p);
   if (st && run) {
     st.classList.toggle("soon", urgency() === "soon");
     st.classList.toggle("final", urgency() === "final");
