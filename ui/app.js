@@ -482,13 +482,33 @@ function renderClockOnly() {
   }
 }
 
-// Ask Rust for a window as tall as the panel
+// The shape (#notch) is the pill unless --w / --h are set; CSS moves it between sizes on a spring
+const PANEL_W = 560;
+function setShape(w, h) {
+  const n = $("#notch");
+  if (w) { n.style.setProperty("--w", w + "px"); n.style.setProperty("--h", h + "px"); }
+  else { n.style.removeProperty("--w"); n.style.removeProperty("--h"); }
+}
+
+// Make the shape as tall as the panel. Growing: the window gets room first, then the shape grows
+// into it. Shrinking: the shape shrinks first, then the window gives the room back.
+let fitToken = 0;
+let closing = false;
 function fit() {
-  requestAnimationFrame(() => {
-    const h = Math.ceil($("#panel").scrollHeight) + 2;
-    if (h !== lastHeight) {
-      lastHeight = h;
-      invoke("set_expanded", { expanded: true, height: h });
+  requestAnimationFrame(async () => {
+    if (!ui.open || closing) return;
+    const want = Math.ceil($("#panel").scrollHeight);
+    if (want === lastHeight) return;
+    const growing = want > lastHeight;
+    lastHeight = want;
+    const mine = ++fitToken;
+    if (growing) {
+      const got = await invoke("set_expanded", { expanded: true, height: want }).catch(() => want);
+      if (mine !== fitToken || !ui.open || closing) return;
+      setShape(PANEL_W, Math.min(want, got || want));
+    } else {
+      setShape(PANEL_W, want);
+      setTimeout(() => { if (mine === fitToken && ui.open && !closing) invoke("set_expanded", { expanded: true, height: want }); }, 700);
     }
   });
 }
@@ -510,6 +530,7 @@ function setHover(inside) {
   if (dragging) return;
   clearTimeout(collapseTimer);
   clearTimeout(openTimer);
+  $("#notch").classList.toggle("peek", inside && !ui.open);   // it leans toward the mouse first
   if (inside) {
     // a short wait before opening, so the pill can be grabbed and dragged
     if (!ui.open) openTimer = setTimeout(() => { if (!dragging && hovering && !ui.open) { openPanel(); } }, 220);
@@ -520,36 +541,46 @@ function setHover(inside) {
   collapseTimer = setTimeout(closePanel, 350);
 }
 
-// The window changes size at once (the system does that), so the motion is in the content:
-// the panel springs in from the top, and fades out just before the window shrinks back to the pill.
+// The shape grows from the pill to the panel and back (CSS, on a spring) while what is inside comes
+// into focus; the window only makes room before and gives it back after.
 function openPanel() {
   const notch = $("#notch");
   ui.open = true;
+  closing = false;
   lastHeight = 0;
   enterGrid = true;
   lastForm = lastStatus = "";
-  notch.classList.remove("closing", "pop");
+  notch.classList.remove("closing", "pop", "peek");
   notch.classList.add("opening");
   render();
-  setTimeout(() => notch.classList.remove("opening"), 600);
+  setTimeout(() => notch.classList.remove("opening"), 800);
   refreshState();
 }
 
 function closePanel() {
   if (typing() || ui.choosing) return;   // started typing in the meantime
+  if (!ui.open || closing) return;
   const notch = $("#notch");
+  closing = true;
+  fitToken++;
+  notch.classList.remove("opening");
   notch.classList.add("closing");
+  setShape(0);                            // back to the pill's size
   setTimeout(() => {
-    if (hovering && !dragging) { notch.classList.remove("closing"); return; }   // the mouse came back
+    closing = false;
+    if (hovering && !dragging) {          // the mouse came back: open again
+      notch.classList.remove("closing");
+      lastHeight = 0;
+      fit();
+      return;
+    }
     ui.open = false;
     ui.problem = "";
     lastHeight = 0;
-    notch.classList.remove("closing", "opening");
-    notch.classList.add("pop");
-    invoke("set_expanded", { expanded: false });
+    notch.classList.remove("closing");
     render();
-    setTimeout(() => notch.classList.remove("pop"), 500);
-  }, 130);
+    invoke("set_expanded", { expanded: false });
+  }, 430);
 }
 listen("hover", (e) => setHover(e.payload));
 document.addEventListener("mouseenter", () => setHover(true));
@@ -659,6 +690,7 @@ document.addEventListener("mousedown", (ev) => {
     ev.preventDefault();
     if (ev.detail >= 2 && ev.target.closest("[data-drag]")) { invoke("reset_position"); return; }
     dragging = true;
+    $("#notch").classList.add("dragging");
     lastMoved = Date.now();
     clearTimeout(openTimer);
     clearTimeout(collapseTimer);
@@ -666,16 +698,21 @@ document.addEventListener("mousedown", (ev) => {
   }
 });
 // The drag is over when the mouse is seen again with no button held
+function dragDone() {
+  dragging = false;
+  $("#notch").classList.remove("dragging");
+  invoke("drag_done");                    // near the top edge it docks
+  setHover(hovering);
+}
 function dragEnded(ev) {
   if (!dragging || ev.buttons !== 0) return;
-  dragging = false;
-  setHover(hovering);
+  dragDone();
 }
 // Fallback if the page never sees the mouse again: the window has stopped moving for a while
 let lastMoved = 0;
 listen("moved", () => { lastMoved = Date.now(); });
 setInterval(() => {
-  if (dragging && Date.now() - lastMoved > 900) { dragging = false; setHover(hovering); }
+  if (dragging && Date.now() - lastMoved > 900) dragDone();
 }, 300);
 document.addEventListener("mousemove", dragEnded);
 document.addEventListener("mouseup", dragEnded);
@@ -693,6 +730,10 @@ listen("poke", () => {
   setTimeout(() => notch.classList.remove("pop"), 500);
 });
 setInterval(() => { if (!run && !rest) refreshState(); }, 5 * 60000);
+// At the top edge of the screen the shape is drawn as part of the edge, like a notch
+const setDocked = (d) => $("#notch").classList.toggle("docked", !!d);
+listen("docked", (e) => setDocked(e.payload));
+invoke("is_docked").then(setDocked).catch(() => {});
 
 // ---------- go ----------
 (async () => {

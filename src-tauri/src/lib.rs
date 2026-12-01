@@ -25,6 +25,11 @@ use tauri_plugin_opener::OpenerExt;
 // Pill and panel sizes (logical pixels)
 const PILL: (f64, f64) = (220.0, 40.0);
 const PANEL_WIDTH: f64 = 560.0;
+// The window is larger than the shape it shows (and transparent there): room at the sides and below
+// for the shape to settle on its spring and for its shadow.
+const SIDE: f64 = 16.0;
+const BELOW_PILL: f64 = 12.0;
+const BELOW_PANEL: f64 = 28.0;
 const TRAY_ID: &str = "kaizenotch";
 
 pub struct App {
@@ -37,6 +42,7 @@ pub struct App {
 struct Placement {
     anchor: Option<(i32, i32)>,
     placed_at: Instant, // when the app last moved the window itself (those moves are not drags)
+    docked: bool,       // at the top edge of its screen: drawn as part of the edge, like a notch
 }
 
 impl Placement {
@@ -48,6 +54,7 @@ impl Placement {
         Placement {
             anchor,
             placed_at: Instant::now(),
+            docked: false,
         }
     }
 }
@@ -277,10 +284,11 @@ fn log_session(
     Ok(state_of(&app))
 }
 
-// The page asks for the panel (with its height) or the pill
+// The page asks for room for the panel (with its height) or just the pill. Answers with the height
+// the shape may have (a small screen allows less than was asked).
 #[tauri::command]
-fn set_expanded(window: WebviewWindow, expanded: bool, height: Option<f64>) {
-    let size = if expanded {
+fn set_expanded(window: WebviewWindow, expanded: bool, height: Option<f64>) -> f64 {
+    let shape = if expanded {
         // never taller than the screen it is on (small laptops at 150% scaling); the page scrolls
         let room = window
             .current_monitor()
@@ -297,9 +305,31 @@ fn set_expanded(window: WebviewWindow, expanded: bool, height: Option<f64>) {
     } else {
         PILL
     };
-    place(&window, size);
+    let below = if expanded { BELOW_PANEL } else { BELOW_PILL };
+    place(&window, (shape.0 + 2.0 * SIDE, shape.1 + below));
     // opening or closing is a good moment to save where the pill was dragged to
     let app = window.state::<App>();
+    let anchor = app.placement.lock().unwrap().anchor;
+    if anchor.is_some() {
+        save_anchor(&app.folder, anchor);
+    }
+    shape.1
+}
+
+#[tauri::command]
+fn is_docked(app: tauri::State<App>) -> bool {
+    app.placement.lock().unwrap().docked
+}
+
+// The drag is over: settle where it was dropped (near the top edge it docks) and remember the spot
+#[tauri::command]
+fn drag_done(window: WebviewWindow, app: tauri::State<App>) {
+    if let (Ok(size), Ok(scale)) = (window.outer_size(), window.scale_factor()) {
+        place(
+            &window,
+            (size.width as f64 / scale, size.height as f64 / scale),
+        );
+    }
     let anchor = app.placement.lock().unwrap().anchor;
     if anchor.is_some() {
         save_anchor(&app.folder, anchor);
@@ -452,7 +482,14 @@ fn place(window: &WebviewWindow, (w, h): (f64, f64)) {
     let Some(monitor) = monitor else { return };
     let scale = monitor.scale_factor();
     let (mp, ms) = (monitor.position(), monitor.size());
-    let top = if cfg!(target_os = "macos") { 34.0 } else { 6.0 };
+    // at the very top on Windows (it hangs from the edge); below the menu bar on a Mac
+    let top = if cfg!(target_os = "macos") { 34.0 } else { 0.0 };
+    // dropped close to the top edge: it snaps onto the edge
+    if let Some(a) = placement.anchor.as_mut() {
+        if a.1 - mp.y < (14.0 * scale) as i32 {
+            a.1 = mp.y;
+        }
+    }
     let anchor = placement.anchor.unwrap_or((
         mp.x + ms.width as i32 / 2,
         mp.y + (top * scale).round() as i32,
@@ -464,9 +501,15 @@ fn place(window: &WebviewWindow, (w, h): (f64, f64)) {
         (mp.x, mp.y, ms.width as i32, ms.height as i32),
     );
     placement.placed_at = Instant::now();
+    let docked = y == mp.y;
+    let changed = placement.docked != docked;
+    placement.docked = docked;
     drop(placement);
     let _ = window.set_size(LogicalSize::new(w, h));
     let _ = window.set_position(PhysicalPosition::new(x, y));
+    if changed {
+        let _ = window.emit("docked", docked);
+    }
 }
 
 // The user dragged the window: remember the middle of its top edge
@@ -682,6 +725,8 @@ pub fn run() {
             quit_app,
             drag_window,
             reset_position,
+            is_docked,
+            drag_done,
             latest_version,
             open_update
         ])

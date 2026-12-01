@@ -22,22 +22,20 @@ html, body {
 }
 button, input, select { font: inherit; color: inherit; }
 
+/* The shape. The window is a little larger than it and transparent, so the shape can grow, settle
+   and cast a shadow. app.js sets --w / --h while the panel is open; without them it is the pill. */
 #notch {
-  position: absolute; inset: 0;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  width: var(--w, 220px); height: var(--h, 40px);
   color: var(--text);
-  overflow: hidden;
-  display: flex; flex-direction: column;
 }
-#notch.collapsed { border-radius: 999px; }
+#body { position: absolute; inset: 0; overflow: hidden; border-radius: 20px; }
 #notch.collapsed #panel { display: none; }
-#notch:not(.collapsed) #pill { display: none; }
 
 /* ---- the pill ---- */
 #pill {
-  height: 100%; display: flex; align-items: center; justify-content: center; gap: 8px;
+  position: absolute; top: 0; left: 50%; margin-left: -110px; width: 220px;
+  height: 40px; display: flex; align-items: center; justify-content: center; gap: 8px;
   padding: 0 14px; font-size: 13px; font-weight: 600; white-space: nowrap;
 }
 #pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; }
@@ -49,7 +47,7 @@ button, input, select { font: inherit; color: inherit; }
 #pill .name { overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
 
 /* ---- the panel ---- */
-#panel { padding: 12px 14px 12px; display: flex; flex-direction: column; gap: 10px; }
+#panel { position: absolute; top: 0; left: 50%; margin-left: -280px; width: 560px; padding: 12px 14px 12px; display: flex; flex-direction: column; gap: 10px; }
 /* more activities than the screen has room for: the panel scrolls inside the window */
 #panel { max-height: 100%; overflow-y: auto; scrollbar-width: none; }
 #panel > * { flex: none; }
@@ -171,18 +169,10 @@ button, input, select { font: inherit; color: inherit; }
 }
 
 /* glassy body with a light top edge */
-#notch {
-  background: linear-gradient(180deg, rgba(30, 32, 40, .95), rgba(11, 12, 16, .95));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09), inset 0 0 0 1px rgba(255, 255, 255, .03);
+#body {
+  background: linear-gradient(180deg, rgba(30, 32, 40, .96), rgba(11, 12, 16, .96));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09), inset 0 0 0 1px rgba(255, 255, 255, .07);
 }
-
-/* --- opening and closing --- */
-#notch.opening #panel { animation: panel-in .42s var(--spring) backwards; transform-origin: 50% 0; }
-#notch.closing #panel { animation: panel-out .13s ease-in both; transform-origin: 50% 0; }
-#notch.pop #pill { animation: pill-pop .45s var(--spring) backwards; }
-@keyframes panel-in { 0% { opacity: 0; transform: scale(.94) translateY(-6px); } 35% { opacity: 1; } 100% { opacity: 1; transform: none; } }
-@keyframes panel-out { to { opacity: 0; transform: scale(.97) translateY(-4px); } }
-@keyframes pill-pop { 0% { opacity: 0; transform: scale(.8); } 100% { opacity: 1; transform: none; } }
 
 /* --- the pill breathes --- */
 #pill { position: relative; overflow: hidden; }
@@ -370,6 +360,65 @@ input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
 .foot button svg { width: 11px; height: 11px; }
 .foot button:hover { background: rgba(255, 255, 255, .08); }
 .foot .update { background: rgba(63, 186, 80, .14); }
+
+/* ================= The shape moves like the MacBook notch =================
+   Docked (at the top edge of the screen): black, flat on top, hanging from the edge with two small
+   curved "ears", like the notch. Dragged elsewhere: a floating rounded pill.
+   Opening: the shape itself grows from the pill to the panel on a spring while what is inside comes
+   into focus (blur to sharp); closing runs it backwards. Nothing jumps. */
+:root {
+  --morph: cubic-bezier(.3, 1.12, .4, 1);        /* fallback where linear() is not known */
+  --bouncy: cubic-bezier(.34, 1.56, .64, 1);
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --morph: linear(0, 0.028, 0.099, 0.194, 0.299, 0.407, 0.51, 0.604, 0.688, 0.761, 0.821, 0.871, 0.911, 0.943, 0.967, 0.984, 0.997, 1.005, 1.011, 1.014, 1.015, 1.015, 1.014, 1.013, 1.011, 1.01, 1.008, 1.007, 1.005, 1.004, 1.003, 1.002, 1.002, 1.001, 1.001, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+    --bouncy: linear(0, 0.045, 0.157, 0.307, 0.471, 0.631, 0.776, 0.896, 0.99, 1.057, 1.1, 1.121, 1.126, 1.119, 1.104, 1.085, 1.064, 1.044, 1.026, 1.011, 1, 0.992, 0.987, 0.984, 0.984, 0.985, 0.987, 0.99, 0.992, 0.995, 0.997, 0.999, 1, 1.001, 1.002, 1.002, 1.002, 1.002, 1.002, 1.001, 1.001, 1.001, 1, 1, 1);
+    --spring: var(--bouncy);
+  }
+}
+#notch { transition: width .75s var(--morph), height .75s var(--morph); will-change: width, height; }
+#notch.closing { transition-duration: .5s; }
+#body { transition: border-radius .5s var(--smooth), background .4s ease, box-shadow .4s ease; }
+#notch:not(.collapsed) #body { border-radius: 24px; }
+/* a soft shadow under the shape (the window has room for it) */
+#notch::after { content: ""; position: absolute; inset: 6px 10px 0; border-radius: 24px; z-index: -1; box-shadow: 0 8px 18px rgba(0, 0, 0, .45); opacity: .0; transition: opacity .4s ease; pointer-events: none; }
+#notch:not(.collapsed)::after { opacity: 1; }
+
+/* --- docked: part of the screen's top edge --- */
+#notch.docked #body { border-radius: 0 0 18px 18px; background: #000; box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .1), inset 1px 0 0 rgba(255, 255, 255, .06), inset -1px 0 0 rgba(255, 255, 255, .06); }
+#notch.docked:not(.collapsed) #body { border-radius: 0 0 26px 26px; background: linear-gradient(180deg, #000 0, #000 34px, rgba(12, 13, 17, .98)); }
+#notch.docked .ear { position: absolute; top: 0; width: 9px; height: 9px; pointer-events: none; }
+#notch .ear { display: none; }
+#notch.docked .ear { display: block; }
+#notch.docked .ear.l { left: -9px; background: radial-gradient(circle at 0 100%, transparent 8.5px, #000 9px); }
+#notch.docked .ear.r { right: -9px; background: radial-gradient(circle at 100% 100%, transparent 8.5px, #000 9px); }
+/* while it is being dragged it is a floating pill, whatever it was */
+#notch.dragging #body { border-radius: 20px !important; }
+#notch.dragging .ear { display: none !important; }
+
+/* --- the pill leans toward the mouse before it opens, like the notch does --- */
+#notch.collapsed.peek { --w: 238px; --h: 44px; transition-duration: .45s; }
+#notch.collapsed.peek #pill { transform: translateY(2px) scale(1.03); }
+#pill { transition: opacity .28s ease, filter .28s ease, transform .5s var(--morph); }
+#notch:not(.collapsed) #pill { opacity: 0; filter: blur(6px); transform: scale(.9); pointer-events: none; }
+#notch.closing #pill { opacity: 1; filter: none; transform: none; transition-delay: .12s; }
+
+/* --- what is inside comes into focus as the shape opens, and goes soft as it closes --- */
+#notch.opening #panel { animation: panel-in .6s var(--morph) backwards; transform-origin: 50% 0; }
+#notch.closing #panel { animation: panel-out .22s ease-in both; transform-origin: 50% 0; pointer-events: none; }
+@keyframes panel-in { 0% { opacity: 0; filter: blur(10px); transform: scale(.9); } 45% { opacity: 1; } 100% { opacity: 1; filter: none; transform: none; } }
+@keyframes panel-out { to { opacity: 0; filter: blur(8px); transform: scale(.94); } }
+/* opened a second time: the pill waves */
+#notch.pop { animation: wave .7s var(--bouncy); }
+@keyframes wave { 0% { transform: translateX(-50%) scale(1); } 30% { transform: translateX(-50%) scale(1.12); } 100% { transform: translateX(-50%) scale(1); } }
+/* tiles and forms arrive out of a blur too */
+@keyframes tile-in { 0% { opacity: 0; filter: blur(6px); transform: translateY(-12px) scale(.9); } 100% { opacity: 1; filter: none; transform: none; } }
+@keyframes drop-in { 0% { opacity: 0; filter: blur(6px); transform: translateY(-10px) scale(.96); } 100% { opacity: 1; filter: none; transform: none; } }
+.grid.enter .tile { animation-duration: .6s; animation-delay: calc(var(--i, 0) * 45ms + 120ms); }
+.form.enter, .status.enter { animation-duration: .5s; }
+/* the clock digits never jitter while they change */
+.clock { font-feature-settings: "tnum"; }
 
 /* people who ask their system for less motion get none of it */
 @media (prefers-reduced-motion: reduce) {
