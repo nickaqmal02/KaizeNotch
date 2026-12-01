@@ -180,9 +180,13 @@ async function checkIn(s, detail = null) {
   ui.choosing = null;
   ui.choosingTick = false;
   const end = new Date();
+  // A tick counts for the day it is ticked. Just after midnight, "started 20 minutes ago" would be
+  // yesterday and today's dot would stay empty, so the start never goes back past midnight.
+  const midnight = new Date(end); midnight.setHours(0, 0, 0, 0);
+  const begin = new Date(Math.max(end - s.minutes * 60000, midnight));
   S = await call("log_session", { session: {
     subject: s.name, category: s.category, detail, plannedMin: s.minutes, actualMin: s.minutes,
-    startedAt: new Date(end - s.minutes * 60000).toISOString(), endedAt: end.toISOString(), completed: true,
+    startedAt: begin.toISOString(), endedAt: end.toISOString(), completed: true,
   } });
   chime(false);
   flash("✓ " + (detail ? `${s.name} · ${detail}` : s.name));
