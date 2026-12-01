@@ -679,6 +679,8 @@ mod tests {
         assert!(!html.contains("__DATA__"));
         assert!(html.contains("\"Quran Club\""));
         assert!(TEMPLATE.contains("const D = __DATA__;"));
+        // the page takes markup characters out of every name before drawing (see the template)
+        assert!(TEMPLATE.contains("tidy(D);"));
     }
 
     #[test]

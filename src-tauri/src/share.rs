@@ -25,8 +25,18 @@ pub const DEFAULT_API: &str =
 
 pub fn api_url() -> Option<String> {
     let url = std::env::var("KAIZENOTCH_API").unwrap_or_else(|_| DEFAULT_API.to_string());
-    let ok = url.starts_with("https://") || url.starts_with("http://127.0.0.1");
-    (ok && !url.is_empty()).then(|| url.trim_end_matches('/').to_string())
+    allowed_api(&url).then(|| url.trim_end_matches('/').to_string())
+}
+
+// https anywhere, or plain http only to this computer (exactly 127.0.0.1, not a look-alike host name)
+pub fn allowed_api(url: &str) -> bool {
+    if url.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("http://127.0.0.1") else {
+        return false;
+    };
+    rest.is_empty() || rest.starts_with('/') || rest.starts_with(':')
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -369,6 +379,16 @@ impl Share {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_http_is_only_for_this_computer() {
+        assert!(allowed_api("https://example.com/"));
+        assert!(allowed_api("http://127.0.0.1:8080/"));
+        assert!(allowed_api("http://127.0.0.1"));
+        assert!(!allowed_api("http://127.0.0.1.evil.com/"));
+        assert!(!allowed_api("http://example.com/"));
+        assert!(!allowed_api(""));
+    }
 
     #[test]
     fn only_https_or_local_servers() {
