@@ -17,10 +17,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 pub const KEYRING_SERVICE: &str = "KaizeNotch.share";
-// The shortest time between two uploads. The service refuses anything under a minute, so a little
-// over that: a change shows on the web within about a minute, and several quick changes (five
-// prayers ticked in a row) go up together in the next upload instead of one each.
-pub const MIN_INTERVAL_SECS: i64 = 65;
+// The shortest time between two uploads. The service refuses anything under 10 seconds, so a little
+// over that: a tick shows on the web within seconds, and several quick changes (five prayers ticked
+// in a row) go up together in the next upload instead of one each.
+pub const MIN_INTERVAL_SECS: i64 = 12;
 
 // Where the share service lives. KAIZENOTCH_API overrides it (testing); https only, or a local server.
 pub const DEFAULT_API: &str =
@@ -49,6 +49,13 @@ struct Saved {
     url: String,
     last_upload: Option<DateTime<Utc>>,
     last_hash: Option<String>,
+    // also show what is running right now on the page (the owner can turn this off)
+    #[serde(default = "yes")]
+    live: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 // What the tray menu shows
@@ -75,6 +82,8 @@ struct Inner {
     working: bool,
     pending: bool,
     pub last_error: Option<String>,
+    now_latest: Option<serde_json::Value>, // the newest "doing now" status not sent yet
+    now_busy: bool,                        // one sender at a time
 }
 
 #[derive(Debug)]
@@ -135,6 +144,8 @@ impl Share {
                 working: false,
                 pending: false,
                 last_error: None,
+                now_latest: None,
+                now_busy: false,
             }),
         }
     }
@@ -272,6 +283,7 @@ impl Share {
                 url: url.into(),
                 last_upload: None,
                 last_hash: None,
+                live: true,
             };
             self.persist(&saved);
             self.inner.lock().unwrap().saved = Some(saved);
@@ -364,6 +376,84 @@ impl Share {
         }
     }
 
+    // ---- "doing now": a tiny status the open page reads every few seconds ----
+
+    pub fn live(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .saved
+            .as_ref()
+            .is_some_and(|s| s.live)
+    }
+
+    // Turning it off also clears what the page shows
+    pub async fn set_live(&self, on: bool) {
+        if !on {
+            self.send_now(serde_json::json!({"state": "idle"})).await;
+        }
+        let saved = {
+            let mut i = self.inner.lock().unwrap();
+            if let Some(s) = i.saved.as_mut() {
+                s.live = on;
+            }
+            i.saved.clone()
+        };
+        if let Some(s) = saved {
+            self.persist(&s);
+        }
+    }
+
+    // What is running now (or {"state":"idle"}). Only when sharing is on and the owner allows it.
+    pub async fn now(&self, status: serde_json::Value) {
+        if self.live() {
+            self.send_now(status).await;
+        }
+    }
+
+    // The newest status wins: if several arrive while one is being sent, only the last goes out next.
+    // Problems are silent; the status is a nicety and the next change tries again.
+    async fn send_now(&self, status: serde_json::Value) {
+        {
+            let mut i = self.inner.lock().unwrap();
+            i.now_latest = Some(status);
+            if i.now_busy {
+                return;
+            }
+            i.now_busy = true;
+        }
+        let mut tries = 0;
+        loop {
+            let next = self.inner.lock().unwrap().now_latest.take();
+            let (Some(status), Some((saved, secret))) = (next, self.secret()) else {
+                break;
+            };
+            let body = serde_json::to_vec(&status).unwrap_or_default();
+            let res = self
+                .call_once(
+                    reqwest::Method::PUT,
+                    "now",
+                    body,
+                    Some((&saved.share_id, &secret)),
+                )
+                .await;
+            if matches!(res, Err(ShareError::TooSoon)) && tries < 3 {
+                // sent again too quickly (start, then stop at once): wait, then send the newest
+                tries += 1;
+                {
+                    let mut i = self.inner.lock().unwrap();
+                    if i.now_latest.is_none() {
+                        i.now_latest = Some(status);
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(3300)).await;
+            } else {
+                tries = 0;
+            }
+        }
+        self.inner.lock().unwrap().now_busy = false;
+    }
+
     // One delayed retry at a time
     pub fn claim_pending(&self) -> bool {
         let mut i = self.inner.lock().unwrap();
@@ -440,6 +530,28 @@ mod tests {
                 dir.path().to_path_buf()
             )
             .is_on());
+            // "doing now": the status is online within a moment, and a second one right after it
+            // (sent too soon) still arrives, because the newest status is sent again
+            let now_url = data_url.replace(".json", ".now.json");
+            share
+                .now(serde_json::json!({"state": "running", "name": "Recite Quran", "remaining": 900, "planned": 15}))
+                .await;
+            let now: serde_json::Value = reqwest::get(format!("{now_url}?a=1"))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(now["state"], "running");
+            assert_eq!(now["name"], "Recite Quran");
+            share.now(serde_json::json!({"state": "idle"})).await;
+            let now: serde_json::Value = reqwest::get(format!("{now_url}?a=2"))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(now["state"], "idle");
             share.stop().await;
             assert_eq!(share.view(), View::Off);
             assert!(!dir.path().join("share.json").exists());

@@ -71,7 +71,9 @@ GitHub's "latest release" points. Nothing about you is sent.
   Windows Credential Manager.
 - Only the report summary is uploaded (habits, streaks, totals). The list of sessions with their
   start and stop times never leaves your computer.
-- It uploads when something changed, at most about once a minute. The web page can take up to another minute to show it; refresh the page to see the newest copy.
+- It uploads when something changed; a tick shows on the open page within about 10 to 20 seconds, by itself.
+- **Live:** the page also shows what you are doing right now ("Recite Quran · 12:40 left") within about
+  5 seconds of starting. Turn that off with the **Live** switch in the share box if you only want totals.
 - **Stop Sharing** deletes the copy from the server and the link stops working.
 
 ## Build from source

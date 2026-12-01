@@ -360,7 +360,7 @@ fn share_json(app: &App) -> serde_json::Value {
             last_upload.map(|t| t.with_timezone(&Local).format("%d %b, %H:%M").to_string()),
         ),
     };
-    serde_json::json!({"available": true, "state": state, "url": url, "updated": updated, "error": share.last_error()})
+    serde_json::json!({"available": true, "state": state, "url": url, "updated": updated, "error": share.last_error(), "live": share.live()})
 }
 
 #[tauri::command]
@@ -385,6 +385,24 @@ async fn share_stop(handle: AppHandle) -> serde_json::Value {
         share.stop().await;
     }
     refresh_tray(&handle);
+    share_json(&handle.state::<App>())
+}
+
+// The page tells what is running right now (or that nothing is); it goes to the shared page
+#[tauri::command]
+async fn share_now(handle: AppHandle, status: serde_json::Value) {
+    let share = handle.state::<App>().share.clone();
+    if let Some(share) = share {
+        share.now(status).await;
+    }
+}
+
+#[tauri::command]
+async fn share_set_live(handle: AppHandle, on: bool) -> serde_json::Value {
+    let share = handle.state::<App>().share.clone();
+    if let Some(share) = share {
+        share.set_live(on).await;
+    }
     share_json(&handle.state::<App>())
 }
 
@@ -728,7 +746,9 @@ pub fn run() {
             is_docked,
             drag_done,
             latest_version,
-            open_update
+            open_update,
+            share_now,
+            share_set_live
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -755,8 +775,12 @@ pub fn run() {
             window.show()?;
             watch_hover(window);
             // a share that was on when the app last quit: catch up with anything new
-            if state.share.as_ref().is_some_and(|s| s.is_on()) {
+            if let Some(share) = state.share.clone().filter(|s| s.is_on()) {
                 data_changed(&handle);
+                // nothing is running yet: clear a status left behind if the app was closed mid-session
+                tauri::async_runtime::spawn(async move {
+                    share.now(serde_json::json!({"state": "idle"})).await;
+                });
             }
             Ok(())
         })

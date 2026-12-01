@@ -363,6 +363,7 @@ function shareHTML() {
     return `<div class="form">
       <div class="row"><span>Your link</span><input type="text" id="shareUrl" readonly value="${esc(share.url)}"></div>
       <div class="row"><span></span><span style="color:var(--muted)">${share.updated ? "Updated " + esc(share.updated) : "First upload is on its way"} · anyone with the link can see your habits and totals</span></div>
+      <label class="row toggle"><span>Live</span><input type="checkbox" id="shareLive" ${share.live !== false ? "checked" : ""}> show what I am doing right now on the page</label>
       ${err}
       <div class="actions"><button class="pillbtn danger" data-act="sharestop">Stop sharing</button><span style="flex:1"></span>
         <button class="pillbtn" data-act="cancel">Close</button><button class="pillbtn" data-act="shareopen">Open</button><button class="pillbtn primary" data-act="sharecopy">Copy link</button></div>
@@ -439,7 +440,27 @@ function renderPanel() {
 let enterGrid = false;            // the next panel draw drops the tiles in one after another
 let lastForm = "", lastStatus = "";
 
+// Tell the shared page what is running right now (Rust sends it only if sharing is on and allowed).
+// Called from render(), so every start, pause, stop and break is covered; sent only when it changes.
+let lastNow = "", nowSent = Promise.resolve();
+function tellNow() {
+  const t = run || rest;
+  const status = !t ? { state: "idle" } : {
+    state: t.paused ? "paused" : run ? "running" : "break",
+    name: t.name, detail: (run && run.detail) || undefined,
+    color: run ? cat(run.category).color : undefined,
+    remaining: Math.round(t.remaining), planned: run ? run.planned : Math.round((t.total || 0) / 60),
+  };
+  const key = !t ? "idle" : [status.state, status.name, status.detail, Math.round(t.endAt / 1000), t.paused ? Math.round(t.remaining) : ""].join("|");
+  if (key === lastNow) return;
+  lastNow = key;
+  nowSent = invoke("share_now", { status }).catch(() => {});
+}
+// Before quitting: give the "nothing is running" message a moment to go out
+const nowSettled = () => { tellNow(); return Promise.race([nowSent, new Promise((r) => setTimeout(r, 1500))]); };
+
 function render() {
+  tellNow();
   $("#notch").classList.toggle("collapsed", !ui.open);
   renderPill();
   if (ui.open) {
@@ -625,7 +646,7 @@ document.addEventListener("click", async (ev) => {
     case "report": invoke("open_report"); break;
     case "update": invoke("open_update"); break;
     case "askquit": cancelEdit(); ui.quitting = true; render(); break;
-    case "quit": if (run) await stop(false); invoke("quit_app"); break;
+    case "quit": if (run) await stop(false); rest = null; await nowSettled(); invoke("quit_app"); break;
     case "share":
       cancelEdit();
       ui.sharing = true;
@@ -659,7 +680,12 @@ document.addEventListener("input", (ev) => {
   if (t.id === "editHabit") ui.edit.isHabit = t.checked;
   if (t.id === "editCat") { ui.edit.category = t.value; render(); }
 });
-document.addEventListener("change", (ev) => {
+document.addEventListener("change", async (ev) => {
+  if (ev.target.id === "shareLive") {
+    share = await invoke("share_set_live", { on: ev.target.checked });
+    lastNow = "";            // turned on in the middle of a session: send it now
+    render();
+  }
   if (ev.target.id === "editHabit") ui.edit.isHabit = ev.target.checked;
 });
 document.addEventListener("keydown", async (ev) => {
@@ -719,7 +745,7 @@ document.addEventListener("mouseup", dragEnded);
 
 // Tray -> Quit: save a running session first (the ✕ does the same)
 listen("quit-request", async () => {
-  try { if (run) await stop(false); } finally { invoke("quit_app"); }
+  try { if (run) await stop(false); rest = null; await nowSettled(); } finally { invoke("quit_app"); }
 });
 // KaizeNotch was opened again while it is already running: wave, so the pill is easy to find
 listen("poke", () => {
