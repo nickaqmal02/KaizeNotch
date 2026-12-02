@@ -2,8 +2,8 @@
 // same keys, same rules, same rounding, so the one HTML template (assets/report_template.html, copied
 // from ApexAgent/scripts/study_report_template.html) and the shared web page draw either app's data.
 //
-// for_sharing: true leaves out the raw session rows: a shared page shows habits and totals, not when
-// each session started and stopped.
+// for_sharing: true leaves out the raw session rows. The copy for the web (json_bytes_shared) adds
+// the newest ones back when the owner chose to share the session list.
 
 use crate::store::{parse_time, CustomCategory, Store, Subject};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Timelike};
@@ -541,6 +541,19 @@ pub fn build(store: &Store, for_sharing: bool, now: DateTime<Local>) -> Value {
     result
 }
 
+// The copy for the web. with_sessions: the owner's choice in the share box; the newest
+// MAX_SHARED_SESSIONS rows (start and end times included), so the upload stays small.
+pub const MAX_SHARED_SESSIONS: usize = 200;
+
+pub fn json_bytes_shared(store: &Store, with_sessions: bool) -> Vec<u8> {
+    let mut d = build(store, !with_sessions, Local::now());
+    d["shared"] = json!(true);
+    if let Some(list) = d["sessions"].as_array_mut() {
+        list.truncate(MAX_SHARED_SESSIONS); // already newest first
+    }
+    serde_json::to_vec(&d).unwrap_or_else(|_| b"{}".to_vec())
+}
+
 pub fn json_bytes(store: &Store, for_sharing: bool) -> Vec<u8> {
     serde_json::to_vec(&build(store, for_sharing, Local::now())).unwrap_or_else(|_| b"{}".to_vec())
 }
@@ -645,6 +658,18 @@ mod tests {
         assert_eq!(d["totals"]["minutes"], 35.0);
         assert_eq!(d["sessions"].as_array().unwrap().len(), 3);
         assert_eq!(d["heat"]["days"].as_array().unwrap().len(), 182);
+    }
+
+    #[test]
+    fn the_web_copy_has_sessions_only_when_the_owner_shares_them() {
+        let (_d, store) = folder_with_data();
+        let with: Value = serde_json::from_slice(&json_bytes_shared(&store, true)).unwrap();
+        let without: Value = serde_json::from_slice(&json_bytes_shared(&store, false)).unwrap();
+        assert_eq!(with["shared"], true);
+        assert_eq!(with["sessions"].as_array().unwrap().len(), 3);
+        assert!(with["sessions"][0]["start"].is_string());
+        assert_eq!(without["shared"], true);
+        assert_eq!(without["sessions"].as_array().unwrap().len(), 0);
     }
 
     #[test]

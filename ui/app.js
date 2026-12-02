@@ -362,8 +362,9 @@ function shareHTML() {
   if (share.state === "on") {
     return `<div class="form">
       <div class="row"><span>Your link</span><input type="text" id="shareUrl" readonly value="${esc(share.url)}"></div>
-      <div class="row"><span></span><span style="color:var(--muted)">${share.updated ? "Updated " + esc(share.updated) : "First upload is on its way"} · anyone with the link can see your habits and totals</span></div>
+      <div class="row"><span></span><span style="color:var(--muted)">${share.updated ? "Updated " + esc(share.updated) : "First upload is on its way"} · anyone with the link can see what is switched on below</span></div>
       <label class="row toggle"><span>Live</span><input type="checkbox" id="shareLive" ${share.live !== false ? "checked" : ""}> show what I am doing right now on the page</label>
+      <label class="row toggle"><span>Sessions</span><input type="checkbox" id="shareSessions" ${share.sessions !== false ? "checked" : ""}> show my list of sessions (with start and end times)</label>
       ${err}
       <div class="actions"><button class="pillbtn danger" data-act="sharestop">Stop sharing</button><span style="flex:1"></span>
         <button class="pillbtn" data-act="cancel">Close</button><button class="pillbtn" data-act="shareopen">Open</button><button class="pillbtn primary" data-act="sharecopy">Copy link</button></div>
@@ -371,7 +372,7 @@ function shareHTML() {
   }
   return `<div class="form">
     <div class="row"><span>Share</span><span>Put a read-only copy of your report on the web and get a link for your phone or a friend.</span></div>
-    <div class="row"><span></span><span style="color:var(--muted)">Only habits, streaks and totals are uploaded, never your session times. No account needed. You can stop any time.</span></div>
+    <div class="row"><span></span><span style="color:var(--muted)">Your habits, streaks, totals and list of sessions are uploaded. You can switch the session list and the live status off afterwards. No account needed. You can stop any time.</span></div>
     ${err}
     <div class="actions"><button class="pillbtn" data-act="cancel">Cancel</button><button class="pillbtn primary" data-act="sharestart">Create my link</button></div>
   </div>`;
@@ -681,6 +682,10 @@ document.addEventListener("input", (ev) => {
   if (t.id === "editCat") { ui.edit.category = t.value; render(); }
 });
 document.addEventListener("change", async (ev) => {
+  if (ev.target.id === "shareSessions") {
+    share = await invoke("share_set_sessions", { on: ev.target.checked });
+    render();
+  }
   if (ev.target.id === "shareLive") {
     share = await invoke("share_set_live", { on: ev.target.checked });
     lastNow = "";            // turned on in the middle of a session: send it now

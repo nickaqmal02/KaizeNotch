@@ -360,7 +360,7 @@ fn share_json(app: &App) -> serde_json::Value {
             last_upload.map(|t| t.with_timezone(&Local).format("%d %b, %H:%M").to_string()),
         ),
     };
-    serde_json::json!({"available": true, "state": state, "url": url, "updated": updated, "error": share.last_error(), "live": share.live()})
+    serde_json::json!({"available": true, "state": state, "url": url, "updated": updated, "error": share.last_error(), "live": share.live(), "sessions": share.sessions()})
 }
 
 #[tauri::command]
@@ -402,6 +402,17 @@ async fn share_set_live(handle: AppHandle, on: bool) -> serde_json::Value {
     let share = handle.state::<App>().share.clone();
     if let Some(share) = share {
         share.set_live(on).await;
+    }
+    share_json(&handle.state::<App>())
+}
+
+// The switch for the session list: the web copy is uploaded again with or without it
+#[tauri::command]
+async fn share_set_sessions(handle: AppHandle, on: bool) -> serde_json::Value {
+    let share = handle.state::<App>().share.clone();
+    if let Some(share) = share {
+        share.set_sessions(on);
+        upload_with_retry(handle.clone(), share).await;
     }
     share_json(&handle.state::<App>())
 }
@@ -748,7 +759,8 @@ pub fn run() {
             latest_version,
             open_update,
             share_now,
-            share_set_live
+            share_set_live,
+            share_set_sessions
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

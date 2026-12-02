@@ -4,8 +4,8 @@
 // No account: the first time, the service gives this computer a public share id (it goes in the link)
 // and a private secret. The secret lives in the system's credential store (Windows Credential Manager,
 // macOS Keychain); the share id and link live in share.json next to the data. Every upload sends the
-// secret; the server keeps only its hash. Only the report summary is sent (no raw sessions), at most
-// about once a minute and only when it changed.
+// secret; the server keeps only its hash. The report summary is sent, with the newest sessions if the
+// owner leaves that switch on; only when something changed, a few seconds apart at most.
 
 use crate::report;
 use crate::store::{write_atomic, Store};
@@ -52,6 +52,9 @@ struct Saved {
     // also show what is running right now on the page (the owner can turn this off)
     #[serde(default = "yes")]
     live: bool,
+    // also share the list of sessions with their start and end times (the owner can turn this off)
+    #[serde(default = "yes")]
+    sessions: bool,
 }
 
 fn yes() -> bool {
@@ -284,6 +287,7 @@ impl Share {
                 last_upload: None,
                 last_hash: None,
                 live: true,
+                sessions: true,
             };
             self.persist(&saved);
             self.inner.lock().unwrap().saved = Some(saved);
@@ -329,7 +333,7 @@ impl Share {
     // Upload when the report changed. Returns how long to wait before trying again, if it is too soon.
     pub async fn upload(&self, force: bool) -> Option<Duration> {
         let (mut saved, secret) = self.secret()?;
-        let data = report::json_bytes(&Store::new(&self.folder), true);
+        let data = report::json_bytes_shared(&Store::new(&self.folder), saved.sessions);
         let hash = format!("{:x}", Sha256::digest(&data));
         if !force {
             if saved.last_hash.as_deref() == Some(hash.as_str()) {
@@ -385,6 +389,29 @@ impl Share {
             .saved
             .as_ref()
             .is_some_and(|s| s.live)
+    }
+
+    pub fn sessions(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .saved
+            .as_ref()
+            .is_some_and(|s| s.sessions)
+    }
+
+    // The next upload carries the session list, or leaves it out
+    pub fn set_sessions(&self, on: bool) {
+        let saved = {
+            let mut i = self.inner.lock().unwrap();
+            if let Some(s) = i.saved.as_mut() {
+                s.sessions = on;
+            }
+            i.saved.clone()
+        };
+        if let Some(s) = saved {
+            self.persist(&s);
+        }
     }
 
     // Turning it off also clears what the page shows
