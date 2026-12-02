@@ -13,6 +13,11 @@ in the MacBook notch). Both keep the same files, so a data folder can move betwe
 **Scoop**
 
 ```
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+
+Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression
+
+
 scoop bucket add nickaqmal02 https://github.com/nickaqmal02/scoop-bucket
 scoop install kaizenotch
 ```
