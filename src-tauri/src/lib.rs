@@ -10,7 +10,7 @@ pub mod store;
 use chrono::Local;
 use serde::Serialize;
 use share::{Share, View};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,11 +24,12 @@ use tauri_plugin_opener::OpenerExt;
 
 // Pill and panel sizes (logical pixels)
 const PILL: (f64, f64) = (220.0, 40.0);
+const PILL_WIDE: (f64, f64) = (300.0, 40.0); // while something runs: room for the two ovals
 const PANEL_WIDTH: f64 = 560.0;
 // The window is larger than the shape it shows (and transparent there): room at the sides and below
 // for the shape to settle on its spring and for its shadow.
 const SIDE: f64 = 16.0;
-const BELOW_PILL: f64 = 12.0;
+const BELOW_PILL: f64 = 6.0;
 const BELOW_PANEL: f64 = 28.0;
 const TRAY_ID: &str = "kaizenotch";
 
@@ -112,8 +113,9 @@ struct CategoryView {
 struct State {
     subjects: Vec<Subject>,
     categories: Vec<CategoryView>,
-    today_minutes: HashMap<String, f64>,
-    today_done: HashSet<String>,
+    // sorted, so two answers with the same content are the same text (the page compares them)
+    today_minutes: BTreeMap<String, f64>,
+    today_done: BTreeSet<String>,
     version: &'static str,
 }
 
@@ -149,8 +151,8 @@ fn state_of(app: &App) -> State {
     State {
         subjects: s.load_subjects().iter().map(Subject::filled).collect(),
         categories,
-        today_minutes,
-        today_done,
+        today_minutes: today_minutes.into_iter().collect(),
+        today_done: today_done.into_iter().collect(),
         version: env!("CARGO_PKG_VERSION"),
     }
 }
@@ -287,7 +289,12 @@ fn log_session(
 // The page asks for room for the panel (with its height) or just the pill. Answers with the height
 // the shape may have (a small screen allows less than was asked).
 #[tauri::command]
-fn set_expanded(window: WebviewWindow, expanded: bool, height: Option<f64>) -> f64 {
+fn set_expanded(
+    window: WebviewWindow,
+    expanded: bool,
+    height: Option<f64>,
+    wide: Option<bool>,
+) -> f64 {
     let shape = if expanded {
         // never taller than the screen it is on (small laptops at 150% scaling); the page scrolls
         let room = window
@@ -302,6 +309,8 @@ fn set_expanded(window: WebviewWindow, expanded: bool, height: Option<f64>) -> f
                 .unwrap_or(320.0)
                 .clamp(120.0, room.clamp(240.0, 640.0)),
         )
+    } else if wide.unwrap_or(false) {
+        PILL_WIDE
     } else {
         PILL
     };
@@ -390,10 +399,12 @@ async fn share_stop(handle: AppHandle) -> serde_json::Value {
 
 // The page tells what is running right now (or that nothing is); it goes to the shared page
 #[tauri::command]
-async fn share_now(handle: AppHandle, status: serde_json::Value) {
+async fn share_now(handle: AppHandle, status: serde_json::Value) -> Result<(), String> {
     let share = handle.state::<App>().share.clone();
-    if let Some(share) = share {
-        share.now(status).await;
+    match share {
+        // an error tells the page to say it again later
+        Some(share) if !share.now(status).await => Err("not delivered".into()),
+        _ => Ok(()),
     }
 }
 
@@ -534,7 +545,18 @@ fn place(window: &WebviewWindow, (w, h): (f64, f64)) {
     let changed = placement.docked != docked;
     placement.docked = docked;
     drop(placement);
-    let _ = window.set_size(LogicalSize::new(w, h));
+    // growing: move first, then widen; shrinking: narrow first, then move. Either way the shape in
+    // the middle never shows a frame at the wrong place.
+    let growing = window
+        .outer_size()
+        .map(|s| size.0 > s.width as i32)
+        .unwrap_or(true);
+    if growing {
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+        let _ = window.set_size(LogicalSize::new(w, h));
+    } else {
+        let _ = window.set_size(LogicalSize::new(w, h));
+    }
     let _ = window.set_position(PhysicalPosition::new(x, y));
     if changed {
         let _ = window.emit("docked", docked);
@@ -579,8 +601,10 @@ fn reset_position(window: WebviewWindow, app: tauri::State<App>) {
 fn watch_hover(window: WebviewWindow) {
     std::thread::spawn(move || {
         let mut inside = false;
+        let mut polls = 0u32;
         loop {
             std::thread::sleep(Duration::from_millis(80));
+            polls = polls.wrapping_add(1);
             let (Ok(c), Ok(p), Ok(s)) = (
                 window.cursor_position(),
                 window.outer_position(),
@@ -592,7 +616,9 @@ fn watch_hover(window: WebviewWindow) {
                 && c.x < (p.x + s.width as i32) as f64
                 && c.y >= p.y as f64
                 && c.y < (p.y + s.height as i32) as f64;
-            if now != inside {
+            // on a change, and about once a second anyway: one lost message cannot leave the page
+            // believing the mouse is still there
+            if now != inside || polls % 12 == 0 {
                 inside = now;
                 let _ = window.emit_to(window.label(), "hover", inside);
             }

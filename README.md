@@ -32,7 +32,7 @@ It needs Windows 10 or 11. The installer fetches Microsoft's WebView2 runtime if
 |---|---|
 | Hover the pill | It grows into the panel, like the MacBook notch |
 | Hold the pill and move the mouse | Drag it anywhere; it stays there next time. Dropped near the top edge it docks there and hangs from the edge; elsewhere it floats. The ⠿ grip at the top left of the panel does the same, and a double-click on the grip puts it back at the top centre |
-| Tap a tile | A pomodoro starts. Activities with choices ask first (Pray → Asar) |
+| Tap a tile | A pomodoro starts, and the pill widens to show the activity in one oval and the clock in another (orange near the end, red in the last minute, blue on a break). Activities with choices ask first (Pray → Asar) |
 | ✓ on a tile | "I already did it": logs the habit without running the timer |
 | Pencil on a tile | Change the name, length, break, tab, choices, or habit / time only |
 | **+** after the tabs | Add your own category |

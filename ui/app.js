@@ -46,6 +46,7 @@ const ICON = {
   plus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   share: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V2.5M5 5l3-3 3 3M3.5 8.5V13h9V8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   chart: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13V8.5M8 13V3M13 13V6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  bell: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8a4 4 0 0 0-4 4v2.6L2.8 11h10.4L12 8.4V5.8a4 4 0 0 0-4-4zM6.5 12.5a1.5 1.5 0 0 0 3 0" fill="currentColor"/></svg>',
   close: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
 };
 
@@ -99,9 +100,11 @@ function doneToday(s) {
   }
   return (S.todayMinutes[s.name] || 0) >= s.minutes;
 }
+let audio = null;
 function chime(high) {
   try {
-    const ctx = new AudioContext();
+    const ctx = audio || (audio = new AudioContext());
+    if (ctx.state === "suspended") ctx.resume();
     [0, 0.12].forEach((t, i) => {
       const o = ctx.createOscillator(), g = ctx.createGain();
       o.frequency.value = (high ? 880 : 660) * (i ? 1.5 : 1);
@@ -155,7 +158,7 @@ async function stop(completed) {
     chime(false);
     const s = subjectNamed(r.name);
     const brk = s ? s.breakMinutes : 5;
-    if (brk > 0) rest = { name: r.name, endAt: Date.now() + brk * 60000, remaining: brk * 60, total: brk * 60, paused: false };
+    if (brk > 0 && !run) rest = { name: r.name, endAt: Date.now() + brk * 60000, remaining: brk * 60, total: brk * 60, paused: false };
     else flash("✓ " + label);
   }
   render();
@@ -196,7 +199,7 @@ setInterval(() => {
   const t = run || rest;
   if (!t || t.paused) return;
   t.remaining = Math.max(0, (t.endAt - Date.now()) / 1000);
-  if (t.remaining <= 0) { if (run) stop(true); else endBreak(true); return; }
+  if (t.remaining <= 0) { if (run) stop(true).catch(() => {}); else endBreak(true); return; }
   renderClockOnly();
 }, 250);
 
@@ -283,21 +286,72 @@ function urgencyClass() {
   return urgency() + (run && !run.paused && run.remaining <= 10 ? " last10" : "") + (t0 && t0.paused ? " paused" : "");
 }
 
+// The pill, like the Mac notch: the activity sits in a soft oval on the left (its category's picture
+// and its name), the clock in an oval on the right. Calm white, orange near the end, red and beating
+// in the last minute; orange while paused; blue on a break. A finished session says so the same way.
+let lastPillKind = "";
 function renderPill() {
   const pill = $("#pill");
-  pill.className = urgencyClass();
+  const oval = (cls, inner, tint) => `<span class="oval ${cls}"${tint ? ` style="--t:${tint}"` : ""}>${inner}</span>`;
+  let kind, html;
   pill.style.setProperty("--p", progress());
   if (run) {
-    const c = esc(cat(run.category).color);
-    pill.style.setProperty("--c", cat(run.category).color);
-    pill.innerHTML = `<span class="sheen"></span><span class="prog"></span><span class="dot live" style="background:${c}"></span><span class="name">${esc(run.detail || run.name)}</span><span class="clock">${clock(run.remaining)}</span>${run.paused ? '<span class="muted">paused</span>' : ""}`;
+    const c = cat(run.category).color;
+    kind = "run:" + run.name + "|" + (run.detail || "") + (run.paused ? "|paused" : "");
+    pill.style.setProperty("--c", c);
+    html = `<span class="sheen"></span><span class="prog"></span>`
+      + oval("subj", `<span class="ic">${catIcon(run.category)}</span><span class="name">${esc(run.detail || run.name)}</span>`, run.paused ? "var(--orange)" : esc(c))
+      + oval("time", `<span class="clock">${clock(run.remaining)}</span>`);
   } else if (rest) {
+    kind = "rest" + (rest.paused ? "|paused" : "");
     pill.style.setProperty("--c", "var(--blue)");
-    pill.innerHTML = `<span class="sheen"></span><span class="prog"></span><span class="dot live" style="background:var(--blue)"></span><span class="muted">Break</span><span class="clock">${clock(rest.remaining)}</span>`;
+    html = `<span class="sheen"></span><span class="prog"></span>`
+      + oval("subj", `<span class="ic">${ICON.cup}</span><span class="name">Break</span>`, rest.paused ? "var(--orange)" : "var(--blue)")
+      + oval("time", `<span class="clock">${clock(rest.remaining)}</span>`);
   } else if (ui.flash) {
-    pill.innerHTML = `<span class="flash">${esc(ui.flash)}</span>`;
+    kind = "flash:" + ui.flash;
+    const f = ui.flash;
+    if (f.startsWith("✓ ")) {
+      html = oval("subj", `<span class="ic">${ICON.check}</span><span class="name">${esc(f.slice(2))}</span>`, "var(--green)") + oval("say", "Done", "var(--green)");
+    } else if (f.startsWith("Break over")) {
+      html = oval("subj", `<span class="ic">${ICON.bell}</span><span class="name">Break over</span>`, "var(--blue)") + oval("say", "Pick one", "var(--blue)");
+    } else {
+      html = oval("subj solo", `<span class="name">${esc(f)}</span>`, "var(--green)");
+    }
   } else {
-    pill.innerHTML = `<span class="dot idle"></span><span>KaizeNotch</span><span class="muted">${timeLabel(todayTotal())} today</span>`;
+    kind = "idle";
+    html = `<span class="dot idle"></span><span>KaizeNotch</span>` + oval("say quiet", `${timeLabel(todayTotal())} today`);
+  }
+  const cls = urgencyClass() + (kind === "idle" ? " idle" : " busy") + (rest && !run ? " rest" : "");
+  if (pill.className !== cls) pill.className = cls;
+  // rebuild only when what it shows changed, so its motion is never restarted by an ordinary redraw
+  const key = kind + "|" + (kind === "idle" ? timeLabel(todayTotal()) : "");
+  if (key !== lastPillKind) {
+    pill.innerHTML = html;
+    if (lastPillKind) pill.classList.add("swap");      // the ovals pop in when the pill changes what it says
+    setTimeout(() => pill.classList.remove("swap"), 600);
+    lastPillKind = key;
+  } else {
+    const pc = pill.querySelector(".clock"), t0 = run || rest;
+    if (pc && t0) pc.textContent = clock(t0.remaining);
+  }
+  syncPillWidth();
+}
+
+// While something is running (or was just finished) the pill is wider, to hold the two ovals.
+// Growing: the window gets room first, then the shape widens. Shrinking: the other way round.
+let pillWide = false, wideToken = 0;
+function syncPillWidth() {
+  const want = !!(run || rest || ui.flash);
+  if (want === pillWide) return;
+  pillWide = want;
+  const notch = $("#notch"), mine = ++wideToken;
+  if (ui.open || closing) { notch.classList.toggle("wide", want); return; }   // closePanel gives the window its size afterwards
+  if (want) {
+    invoke("set_expanded", { expanded: false, wide: true }).catch(() => {}).then(() => { if (mine === wideToken) notch.classList.add("wide"); });
+  } else {
+    notch.classList.remove("wide");
+    setTimeout(() => { if (mine === wideToken && !ui.open && !closing) invoke("set_expanded", { expanded: false, wide: false }); }, 700);
   }
 }
 
@@ -424,10 +478,25 @@ function renderPanel() {
     ? `<div class="tile add" style="padding:8px"><input type="text" id="newName" maxlength="${MAX_NAME}" placeholder="Name, then Enter" value="${esc(ui.newName)}" style="width:100%;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px;outline:none"></div>`
     : `<button class="tile add" data-act="add" title="Add an activity"><span class="ring">${ICON.plus}</span><span class="meta">Add activity</span></button>`;
   const foot = ui.flash ? `<span class="flash">${esc(ui.flash)}</span>` : ui.problem ? `<span style="color:#ff8c85">${esc(ui.problem)}</span>` : `<span><b class="chip">${timeLabel(todayTotal())} today</b>v${esc(S.version || "?")}${update ? ` <button class="update" data-act="update" title="Open the download page. With Scoop: quit KaizeNotch, then scoop update; scoop update kaizenotch">v${esc(update)} is out ↗</button>` : ""}</span>`;
+  // a redraw replaces the fields: remember the one in use (and the tab strip's scroll) to put them back
+  const active = document.activeElement, keepId = active && active.id, keepAct = active && active.dataset && active.dataset.act;
+  const sel = active && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
+  const strip = document.querySelector("#panel .tabs"), keepScroll = strip ? strip.scrollLeft : 0;
   $("#panel").innerHTML = `${statusHTML()}${tabsHTML()}${formHTML()}
     <div class="grid${enterGrid ? " enter" : ""}">${list.map(tileHTML).join("")}${add}</div>
     <div class="foot">${foot}<span class="links">${share.available ? `<button data-act="share">${share.state === "on" ? '<span class="live"></span>Sharing is on' : ICON.share + "Share on the web"}</button>` : ""}<button data-act="report">${ICON.chart}Open my report</button></span></div>`;
   enterGrid = false;
+  const again = keepId ? document.getElementById(keepId) : keepAct ? document.querySelector(`#panel .form [data-act="${keepAct}"]`) : null;
+  if (again && again !== document.activeElement) {
+    again.focus({ preventScroll: true });
+    if (sel && again.setSelectionRange) { try { again.setSelectionRange(sel[0], sel[1]); } catch (_) { /* not a text field */ } }
+  }
+  const strip2 = document.querySelector("#panel .tabs");
+  if (strip2) {
+    strip2.scrollLeft = keepScroll;
+    const on = strip2.querySelector(".tab.on");
+    if (on && (on.offsetLeft < strip2.scrollLeft || on.offsetLeft + on.offsetWidth > strip2.scrollLeft + strip2.clientWidth)) strip2.scrollLeft = Math.max(0, on.offsetLeft - 12);
+  }
   // forms and the status row animate in only when they are new, not on every redraw
   const form = document.querySelector("#panel .form"), status = document.querySelector("#panel .status");
   const formKind = ui.quitting ? "quit" : ui.sharing ? "share" : ui.addingCat ? "cat" : ui.editing !== null ? "edit" : ui.choosing ? "choose:" + ui.choosing.name : "";
@@ -455,7 +524,15 @@ function tellNow() {
   const key = !t ? "idle" : [status.state, status.name, status.detail, Math.round(t.endAt / 1000), t.paused ? Math.round(t.remaining) : ""].join("|");
   if (key === lastNow) return;
   lastNow = key;
-  nowSent = invoke("share_now", { status }).catch(() => {});
+  lastNowAt = Date.now();
+  // not delivered: forget that it was said, so the next redraw or heartbeat says it again
+  nowSent = invoke("share_now", { status }).catch(() => { if (lastNow === key) lastNow = ""; });
+}
+// While a timer runs the status is repeated every 30 seconds: one lost message cannot leave the
+// shared page blank for a whole session, and the page's countdown stays in step.
+let lastNowAt = 0;
+function heartbeat() {
+  if (Date.now() - lastNowAt > 30000) { lastNow = ""; tellNow(); }
 }
 // Before quitting: give the "nothing is running" message a moment to go out
 const nowSettled = () => { tellNow(); return Promise.race([nowSent, new Promise((r) => setTimeout(r, 1500))]); };
@@ -484,17 +561,23 @@ async function refreshState() {
 }
 
 // Only the numbers, every 250 ms, so typing and hovering are never interrupted
+let lastTick = "";
 function renderClockOnly() {
   const t0 = run || rest;
   if (!t0) return;
-  const pill = $("#pill"), cls = urgencyClass();
-  if (pill.className !== cls) pill.className = cls;          // only when it changes, so the motion is not restarted
+  heartbeat();
+  const text = clock(t0.remaining), cls = urgencyClass() + " busy" + (rest && !run ? " rest" : "");
+  const stamp = text + "|" + cls;
+  if (stamp === lastTick) return;                 // four ticks a second, one change a second
+  lastTick = stamp;
+  const pill = $("#pill");
+  if (pill.className.replace(" swap", "") !== cls) pill.className = cls;   // only when it changes, so the motion is not restarted
   const p = progress();
   pill.style.setProperty("--p", p);
   const pc = pill.querySelector(".clock");
-  if (pc) pc.textContent = clock(t0.remaining); else renderPill();
+  if (pc) pc.textContent = text; else renderPill();
   const el = document.querySelector("[data-clock]");
-  if (el) el.textContent = clock(t0.remaining);
+  if (el) el.textContent = text;
   const st = document.querySelector("#panel .status");
   if (st) st.style.setProperty("--p", p);
   if (st && run) {
@@ -601,11 +684,12 @@ function closePanel() {
     lastHeight = 0;
     notch.classList.remove("closing");
     render();
-    invoke("set_expanded", { expanded: false });
+    invoke("set_expanded", { expanded: false, wide: pillWide });
   }, 430);
 }
 listen("hover", (e) => setHover(e.payload));
 document.addEventListener("mouseenter", () => setHover(true));
+document.documentElement.addEventListener("mouseleave", () => setHover(false));
 
 // ---------- clicks and keys ----------
 document.addEventListener("click", async (ev) => {
@@ -647,7 +731,7 @@ document.addEventListener("click", async (ev) => {
     case "report": invoke("open_report"); break;
     case "update": invoke("open_update"); break;
     case "askquit": cancelEdit(); ui.quitting = true; render(); break;
-    case "quit": if (run) await stop(false); rest = null; await nowSettled(); invoke("quit_app"); break;
+    case "quit": try { if (run) await stop(false); rest = null; await nowSettled(); } finally { invoke("quit_app"); } break;
     case "share":
       cancelEdit();
       ui.sharing = true;
@@ -658,6 +742,7 @@ document.addEventListener("click", async (ev) => {
       share = { ...share, state: "working", error: null };
       render();
       share = await invoke("share_start");
+      lastNow = "";              // a link made in the middle of a session shows that session at once
       render();
       break;
     case "sharestop":
@@ -704,6 +789,15 @@ document.addEventListener("keydown", async (ev) => {
   else if (id === "editName" || id === "editOptions") await saveEdit();
 });
 document.addEventListener("contextmenu", (ev) => ev.preventDefault());
+// Clicked away to another app with an empty "new activity" or "new tab" box open: close it, so the panel can close
+window.addEventListener("blur", () => {
+  if ((ui.adding && !ui.newName.trim()) || (ui.addingCat && !ui.catName.trim())) cancelEdit();
+});
+// A mouse wheel scrolls the tab strip sideways (it has no scroll bar)
+document.addEventListener("wheel", (ev) => {
+  const strip = ev.target.closest && ev.target.closest(".tabs");
+  if (strip && strip.scrollWidth > strip.clientWidth && Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) { strip.scrollLeft += ev.deltaY; ev.preventDefault(); }
+}, { passive: false });
 
 // The spotlight inside a tile follows the mouse
 document.addEventListener("pointermove", (ev) => {
@@ -758,7 +852,7 @@ listen("poke", () => {
   notch.classList.remove("pop");
   void notch.offsetWidth;
   notch.classList.add("pop");
-  setTimeout(() => notch.classList.remove("pop"), 500);
+  setTimeout(() => notch.classList.remove("pop"), 750);
 });
 setInterval(() => { if (!run && !rest) refreshState(); }, 5 * 60000);
 // At the top edge of the screen the shape is drawn as part of the edge, like a notch

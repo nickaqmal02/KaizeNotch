@@ -417,7 +417,7 @@ impl Share {
     // Turning it off also clears what the page shows
     pub async fn set_live(&self, on: bool) {
         if !on {
-            self.send_now(serde_json::json!({"state": "idle"})).await;
+            let _ = self.send_now(serde_json::json!({"state": "idle"})).await;
         }
         let saved = {
             let mut i = self.inner.lock().unwrap();
@@ -432,53 +432,75 @@ impl Share {
     }
 
     // What is running now (or {"state":"idle"}). Only when sharing is on and the owner allows it.
-    pub async fn now(&self, status: serde_json::Value) {
+    // false = it could not be delivered (true also when there was nothing to do).
+    pub async fn now(&self, status: serde_json::Value) -> bool {
         if self.live() {
-            self.send_now(status).await;
+            self.send_now(status).await
+        } else {
+            true
         }
     }
 
     // The newest status wins: if several arrive while one is being sent, only the last goes out next.
-    // Problems are silent; the status is a nicety and the next change tries again.
-    async fn send_now(&self, status: serde_json::Value) {
+    async fn send_now(&self, status: serde_json::Value) -> bool {
         {
             let mut i = self.inner.lock().unwrap();
             i.now_latest = Some(status);
             if i.now_busy {
-                return;
+                return true; // the sender that is already running takes it
             }
             i.now_busy = true;
         }
-        let mut tries = 0;
+        let (mut tries, mut delivered) = (0, true);
         loop {
-            let next = self.inner.lock().unwrap().now_latest.take();
-            let (Some(status), Some((saved, secret))) = (next, self.secret()) else {
-                break;
+            // taking the next one and stepping down happen under one lock, so none is left behind
+            let next = {
+                let mut i = self.inner.lock().unwrap();
+                let next = i.now_latest.take();
+                if next.is_none() {
+                    i.now_busy = false;
+                }
+                next
+            };
+            let Some(status) = next else { break };
+            let Some((saved, secret)) = self.secret() else {
+                self.inner.lock().unwrap().now_busy = false;
+                return false;
             };
             let body = serde_json::to_vec(&status).unwrap_or_default();
+            // `call` tries once more after a dropped connection or a gateway error (a service that
+            // was asleep often fails its first reply)
             let res = self
-                .call_once(
+                .call(
                     reqwest::Method::PUT,
                     "now",
                     body,
                     Some((&saved.share_id, &secret)),
                 )
                 .await;
-            if matches!(res, Err(ShareError::TooSoon)) && tries < 3 {
-                // sent again too quickly (start, then stop at once): wait, then send the newest
-                tries += 1;
-                {
-                    let mut i = self.inner.lock().unwrap();
-                    if i.now_latest.is_none() {
-                        i.now_latest = Some(status);
-                    }
+            match res {
+                Ok(_) => {
+                    tries = 0;
+                    delivered = true;
                 }
-                tokio::time::sleep(Duration::from_millis(3300)).await;
-            } else {
-                tries = 0;
+                Err(ShareError::TooSoon) if tries < 3 => {
+                    // sent again too quickly (start, then stop at once): wait, then send the newest
+                    tries += 1;
+                    {
+                        let mut i = self.inner.lock().unwrap();
+                        if i.now_latest.is_none() {
+                            i.now_latest = Some(status);
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(3300)).await;
+                }
+                Err(_) => {
+                    tries = 0;
+                    delivered = false;
+                }
             }
         }
-        self.inner.lock().unwrap().now_busy = false;
+        delivered
     }
 
     // One delayed retry at a time
