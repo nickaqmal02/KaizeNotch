@@ -64,6 +64,13 @@ const CAT_ICON = {
   music: '<path d="M6 12.4a1.8 1.8 0 1 1-1.1-1.6V3.6l7.1-1.6v8.4a1.8 1.8 0 1 1-1.1-1.6V5L6 6.1z" fill="currentColor"/>',
 };
 const catIcon = (key) => `<svg viewBox="0 0 16 16" aria-hidden="true">${CAT_ICON[cat(key).icon] || CAT_ICON.star}</svg>`;
+// Each activity has its own colour, the same one StudyNotch gives it on the Mac: the name is hashed
+// to a hue (so it is stable, and "SQL" is the same colour on both), at full, light saturation.
+function accent(name) {
+  let sum = 0;
+  for (const ch of String(name)) sum = (sum * 31 + ch.codePointAt(0)) & 0xffff;
+  return `hsl(${sum % 360} 100% 70%)`;
+}
 // How far the running pomodoro or break is, 0 to 100
 function progress() {
   if (run) return Math.max(0, Math.min(100, 100 * (1 - run.remaining / (run.planned * 60))));
@@ -296,7 +303,7 @@ function renderPill() {
   let kind, html;
   pill.style.setProperty("--p", progress());
   if (run) {
-    const c = cat(run.category).color;
+    const c = accent(run.name);
     kind = "run:" + run.name + "|" + (run.detail || "") + (run.paused ? "|paused" : "");
     pill.style.setProperty("--c", c);
     html = `<span class="sheen"></span><span class="prog"></span>`
@@ -358,7 +365,7 @@ function syncPillWidth() {
 function statusHTML() {
   if (run) {
     const u = urgency();
-    return `<div class="status ${u}${run.remaining <= 10 && !run.paused ? " last10" : ""}" style="--c:${esc(cat(run.category).color)};--p:${progress()}">
+    return `<div class="status ${u}${run.remaining <= 10 && !run.paused ? " last10" : ""}" style="--c:${esc(accent(run.name))};--p:${progress()}">
       <span class="ring big"><span class="ico">${catIcon(run.category)}</span></span>
       <div class="label">${esc(run.name)}${run.detail ? ` <small>· ${esc(run.detail)}</small>` : ""}<br><small>${run.paused ? "Paused" : "Focus"}: ${run.planned} min</small></div>
       <div class="clock" data-clock>${clock(run.remaining)}</div>
@@ -389,7 +396,7 @@ function tabsHTML() {
 }
 
 function tileHTML(s, index) {
-  const c = cat(s.category).color;
+  const c = accent(s.name);          // the tile's own colour; the picture inside still says the category
   const mins = S.todayMinutes[s.name] || 0;
   // activities with choices fill by choices done today (all of them, or any one), the rest by minutes
   const d0 = doneSet(), nOpt = (s.options || []).filter((o) => d0.has(s.name + "|" + o)).length;
@@ -463,7 +470,7 @@ function formHTML() {
   if (ui.choosing) {
     const s = ui.choosing, d = doneSet();
     const buttons = s.options.map((o, i) => `<button style="--i:${i}" class="${d.has(s.name + "|" + o) ? "done" : ""}" data-act="choose" data-opt="${esc(o)}">${esc(o)}</button>`).join("");
-    return `<div class="form" style="--c:${esc(cat(s.category).color)}">
+    return `<div class="form" style="--c:${esc(accent(s.name))}">
       <div class="row"><span>${esc(s.name)}</span><span style="color:var(--muted)">${ui.choosingTick ? "Which one did you do?" : "Which one now?"}</span></div>
       <div class="choices">${buttons}</div>
       <div class="actions"><button class="pillbtn" data-act="cancelchoose">Cancel</button></div>

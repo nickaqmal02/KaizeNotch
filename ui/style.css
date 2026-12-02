@@ -519,6 +519,34 @@ input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
 #notch.glass .foot { border-top-color: rgba(255, 255, 255, .12); }
 #notch.glass button, #notch.glass input, #notch.glass select { text-shadow: inherit; }
 
+/* ================= Every activity in its own colour =================
+   As in StudyNotch: --c on a tile is the activity's own colour (hashed from its name), so a tab is a
+   row of different colours, not one. The colour washes the tile, fills its ring and picture, edges it,
+   and brightens on hover; the picture's shape still says which category it belongs to. */
+.tile {
+  background: linear-gradient(160deg, color-mix(in srgb, var(--c) 26%, transparent), color-mix(in srgb, var(--c) 9%, transparent) 70%);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--c) 30%, rgba(255, 255, 255, .12)), inset 0 0 0 1px color-mix(in srgb, var(--c) 26%, transparent);
+}
+.tile .name { color: color-mix(in srgb, var(--c) 18%, #fff); }
+.tile .meta { color: color-mix(in srgb, var(--c) 45%, rgba(255, 255, 255, .75)); }
+.tile .ring .ico { background: color-mix(in srgb, var(--c) 30%, #15171e); color: var(--c); }
+.tile:hover { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 38%, transparent), color-mix(in srgb, var(--c) 16%, transparent) 70%); }
+.tile .corner button { color: var(--c); }
+.tile .corner button.done { color: #fff; }
+/* done today: the colour fills in; a dark tick reads on the light colour */
+.tile.done { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 46%, transparent), color-mix(in srgb, var(--c) 20%, transparent) 70%); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--c) 50%, rgba(255, 255, 255, .2)), inset 0 0 0 1px color-mix(in srgb, var(--c) 55%, transparent); }
+.tile.done .ring .ico { background: var(--c); color: #10121a; }
+.tile.done .meta { color: color-mix(in srgb, var(--c) 60%, #fff); }
+.tile.running { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 50%, transparent), color-mix(in srgb, var(--c) 22%, transparent) 70%); }
+.tile.add { background: transparent; box-shadow: none; }
+/* the same on glass: a little stronger, so the colour holds over a bright window */
+#notch.glass .tile { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 34%, rgba(0, 0, 0, .2)), color-mix(in srgb, var(--c) 14%, rgba(0, 0, 0, .2)) 70%); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--c) 34%, rgba(255, 255, 255, .14)), inset 0 0 0 1px color-mix(in srgb, var(--c) 30%, transparent); }
+#notch.glass .tile.done { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 52%, rgba(0, 0, 0, .15)), color-mix(in srgb, var(--c) 26%, rgba(0, 0, 0, .15)) 70%); }
+#notch.glass .tile.running { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 56%, rgba(0, 0, 0, .15)), color-mix(in srgb, var(--c) 28%, rgba(0, 0, 0, .15)) 70%); }
+#notch.glass .tile.add { background: transparent; box-shadow: none; }
+/* the choices of an activity carry its colour too */
+.choices button { color: color-mix(in srgb, var(--c) 20%, #fff); }
+
 /* people who ask their system for less motion get none of it */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
