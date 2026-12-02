@@ -856,6 +856,9 @@ listen("poke", () => {
 });
 setInterval(() => { if (!run && !rest) refreshState(); }, 5 * 60000);
 // At the top edge of the screen the shape is drawn as part of the edge, like a notch
+// See-through background (tray menu > Transparent). On unless the owner switched it off.
+const setGlass = (on) => $("#notch").classList.toggle("glass", on !== false);
+listen("glass", (e) => setGlass(e.payload));
 const setDocked = (d) => $("#notch").classList.toggle("docked", !!d);
 listen("docked", (e) => setDocked(e.payload));
 invoke("is_docked").then(setDocked).catch(() => {});
@@ -863,6 +866,7 @@ invoke("is_docked").then(setDocked).catch(() => {});
 // ---------- go ----------
 (async () => {
   S = await invoke("get_state");
+  setGlass(S.transparent);
   share = await invoke("share_info");
   render();
   update = await invoke("latest_version").catch(() => null);

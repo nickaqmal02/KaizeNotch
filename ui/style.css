@@ -482,6 +482,43 @@ input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
 #pill .flash { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 #panel::-webkit-scrollbar { display: none; }
 
+/* ================= Transparent: smoky glass =================
+   The desktop shows through the pill and the panel (tray menu > Transparent turns it off). Windows
+   cannot blur what is behind a shape like this one, so the tint stays dark enough to read on, text
+   gets a soft shadow, the muted text is a little brighter, and a bright rim marks the edge. */
+#notch.glass { --muted: rgba(244, 245, 247, .74); text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
+#notch.glass #body {
+  background: linear-gradient(180deg, rgba(20, 22, 30, .6), rgba(10, 11, 16, .56));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .16), inset 0 1px 0 rgba(255, 255, 255, .22);
+}
+/* the open panel holds small text, so it is darker than the pill: still see-through, but readable on a bright window */
+#notch.glass:not(.collapsed) #body { background: linear-gradient(180deg, rgba(18, 20, 27, .86), rgba(10, 11, 16, .82)); }
+#notch.glass.docked #body {
+  background: rgba(8, 9, 13, .62);
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .2), inset 1px 0 0 rgba(255, 255, 255, .12), inset -1px 0 0 rgba(255, 255, 255, .12);
+}
+#notch.glass.docked:not(.collapsed) #body { background: linear-gradient(180deg, rgba(8, 9, 13, .86), rgba(12, 13, 18, .82)); }
+/* the ears are see-through to the same degree, so the shape reads as one piece of glass */
+#notch.glass.docked .ear.l { background: radial-gradient(circle at 0 100%, transparent 8.5px, rgba(8, 9, 13, .62) 9px); }
+#notch.glass.docked .ear.r { background: radial-gradient(circle at 100% 100%, transparent 8.5px, rgba(8, 9, 13, .62) 9px); }
+#notch.glass.docked:not(.collapsed) .ear.l { background: radial-gradient(circle at 0 100%, transparent 8.5px, rgba(8, 9, 13, .86) 9px); }
+#notch.glass.docked:not(.collapsed) .ear.r { background: radial-gradient(circle at 100% 100%, transparent 8.5px, rgba(8, 9, 13, .86) 9px); }
+/* a shadow under glass would show through it as a dark band: glass has none */
+#notch.glass::after { display: none; }
+#notch.glass .ear { transition: background .4s ease; }
+/* the pieces inside keep enough of their own tint to stay readable on a bright window */
+#notch.glass .tile { background: linear-gradient(180deg, rgba(255, 255, 255, .13), rgba(255, 255, 255, .07)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), inset 0 0 0 1px rgba(255, 255, 255, .08); }
+#notch.glass .tile.done { background: linear-gradient(180deg, color-mix(in srgb, var(--c) 30%, transparent), color-mix(in srgb, var(--c) 14%, transparent)); }
+#notch.glass .tile.running { background: linear-gradient(180deg, color-mix(in srgb, var(--c) 36%, transparent), color-mix(in srgb, var(--c) 16%, transparent)); }
+#notch.glass .tile.add { background: transparent; box-shadow: none; }
+#notch.glass .tabs { background: rgba(0, 0, 0, .34); }
+#notch.glass .form { background: linear-gradient(180deg, rgba(30, 32, 42, .7), rgba(18, 19, 26, .66)); }
+#notch.glass .oval { background: color-mix(in srgb, var(--t) 22%, rgba(0, 0, 0, .25)); }
+#notch.glass .oval.quiet { background: rgba(0, 0, 0, .28); color: rgba(244, 245, 247, .8); }
+#notch.glass .foot .chip { background: rgba(255, 255, 255, .13); }
+#notch.glass .foot { border-top-color: rgba(255, 255, 255, .12); }
+#notch.glass button, #notch.glass input, #notch.glass select { text-shadow: inherit; }
+
 /* people who ask their system for less motion get none of it */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

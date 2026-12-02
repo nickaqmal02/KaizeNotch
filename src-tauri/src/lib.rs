@@ -37,6 +37,15 @@ pub struct App {
     folder: PathBuf,
     share: Option<Arc<Share>>,
     placement: Mutex<Placement>,
+    glass: Mutex<bool>, // see-through background (tray menu > Transparent); kept in settings.json
+}
+
+fn load_glass(folder: &std::path::Path) -> bool {
+    std::fs::read_to_string(folder.join("settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["transparent"].as_bool())
+        .unwrap_or(true)
 }
 
 // Where the user dragged the pill: the middle of its top edge, in screen pixels. None = top centre.
@@ -117,6 +126,7 @@ struct State {
     today_minutes: BTreeMap<String, f64>,
     today_done: BTreeSet<String>,
     version: &'static str,
+    transparent: bool,
 }
 
 fn built_in_categories() -> Vec<CategoryView> {
@@ -154,6 +164,7 @@ fn state_of(app: &App) -> State {
         today_minutes: today_minutes.into_iter().collect(),
         today_done: today_done.into_iter().collect(),
         version: env!("CARGO_PKG_VERSION"),
+        transparent: *app.glass.lock().unwrap(),
     }
 }
 
@@ -677,6 +688,14 @@ fn tray_menu(handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         at_login,
         None::<&str>,
     )?)?;
+    menu.append(&CheckMenuItem::with_id(
+        handle,
+        "glass",
+        "Transparent",
+        true,
+        *app.glass.lock().unwrap(),
+        None::<&str>,
+    )?)?;
     menu.append(&item("data", "Show Data Folder")?)?;
     menu.append(&item("quit", "Quit KaizeNotch")?)?;
     Ok(menu)
@@ -721,6 +740,21 @@ fn on_tray_menu(handle: &AppHandle, id: &str) {
             };
             refresh_tray(handle);
         }
+        "glass" => {
+            let on = {
+                let mut g = app.glass.lock().unwrap();
+                *g = !*g;
+                *g
+            };
+            let _ = store::write_atomic(
+                &app.folder.join("settings.json"),
+                serde_json::json!({"transparent": on})
+                    .to_string()
+                    .as_bytes(),
+            );
+            let _ = handle.emit("glass", on);
+            refresh_tray(handle);
+        }
         "data" => {
             let _ = handle.opener().reveal_item_in_dir(&app.folder);
         }
@@ -755,6 +789,7 @@ pub fn run() {
         ))
         .manage(App {
             placement: Mutex::new(Placement::load(&folder)),
+            glass: Mutex::new(load_glass(&folder)),
             folder,
             share,
         })
