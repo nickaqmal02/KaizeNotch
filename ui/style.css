@@ -551,3 +551,18 @@ input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ================= Prayer times =================
+   Ten minutes before a prayer the pill turns golden and counts down to it; at the time it says Now.
+   While something else is running, a small golden moon sits beside the clock instead. */
+#pill.pray .oval.time .clock { color: #f6d58a; }
+#pill.pray .oval.say { animation: oval-beat-gold 1.8s ease-in-out infinite; }
+@keyframes oval-beat-gold { 0%, 100% { transform: scale(1); filter: none; } 50% { transform: scale(1.05); filter: drop-shadow(0 0 6px rgba(224, 165, 38, .7)); } }
+.praymark { display: inline-grid; place-items: center; width: 11px; height: 11px; color: #e0a526; animation: ic-breathe 2.4s ease-in-out infinite; }
+.praymark svg { width: 11px; height: 11px; }
+.status.pray .clock { color: #f6d58a; background: rgba(224, 165, 38, .16); box-shadow: inset 0 0 0 .75px rgba(224, 165, 38, .4); }
+/* three fields in one row (name, latitude, longitude) must share the form's width, not widen it */
+.form > .row { min-width: 0; }
+.praytimes { font-variant-numeric: tabular-nums; }
+.praytimes b { font-weight: 600; color: var(--text); }
+@media (prefers-reduced-motion: reduce) { #pill.pray .oval.say, .praymark { animation: none; } }
