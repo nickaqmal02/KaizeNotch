@@ -558,11 +558,63 @@ input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
 #pill.pray .oval.time .clock { color: #f6d58a; }
 #pill.pray .oval.say { animation: oval-beat-gold 1.8s ease-in-out infinite; }
 @keyframes oval-beat-gold { 0%, 100% { transform: scale(1); filter: none; } 50% { transform: scale(1.05); filter: drop-shadow(0 0 6px rgba(224, 165, 38, .7)); } }
-.praymark { display: inline-grid; place-items: center; width: 11px; height: 11px; color: #e0a526; animation: ic-breathe 2.4s ease-in-out infinite; }
-.praymark svg { width: 11px; height: 11px; }
+/* the prayer's own oval, between the activity and its clock */
+.oval.mid { flex: none; padding: 0 8px; gap: 4px; }
+.oval.mid .prayclock { font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace; font-size: 12px; color: #f6d58a; }
+#pill.busy .oval.subj { min-width: 44px; }
 .status.pray .clock { color: #f6d58a; background: rgba(224, 165, 38, .16); box-shadow: inset 0 0 0 .75px rgba(224, 165, 38, .4); }
 /* three fields in one row (name, latitude, longitude) must share the form's width, not widen it */
 .form > .row { min-width: 0; }
 .praytimes { font-variant-numeric: tabular-nums; }
 .praytimes b { font-weight: 600; color: var(--text); }
-@media (prefers-reduced-motion: reduce) { #pill.pray .oval.say, .praymark { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #pill.pray .oval.say { animation: none; } }
+
+/* ================= Updates =================
+   The version at the foot of the panel is a button: press it to check. When a newer version is out,
+   a green button beside it opens the download page, and the idle pill carries a small green arrow. */
+.foot .ver { padding: 3px 7px; font-variant-numeric: tabular-nums; }
+.foot .update { color: #07130a; background: var(--green); font-weight: 700; }
+.foot .update:hover { color: #07130a; background: #58d06a; }
+.updot { flex: none; display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; font-size: 10px; font-weight: 800; color: #07130a; background: var(--green); margin-left: 5px; }
+/* the foot never wraps: short labels, the full meaning in each button's tooltip */
+.foot, .foot button, .foot .chip { white-space: nowrap; }
+
+/* ================= Spacing pass =================
+   One scale everywhere: 4 / 6 / 8 / 12. The panel is framed by 12 and its sections sit 8 apart;
+   whatever sits inside an oval or a card keeps the same distance from each of its edges.
+   Only padding, gaps, margins and heights live here: no colours, no type, no motion. */
+/* the pill: the ovals are as far from the sides as from the top and bottom (8) */
+#pill.busy { padding: 0 8px; }
+/* an oval that starts with a picture: the picture is round, so it sits 8 from the edge and the text 10 */
+.oval.subj, .oval.mid { padding: 0 10px 0 8px; gap: 6px; }
+.oval.subj.solo { padding: 0 10px; }
+/* the update arrow is one more item in the idle pill's 8px rhythm (it had 13 on its left, 8 on its right) */
+.updot { margin-left: 0; }
+
+/* the panel: 12 all round, 8 between its sections (the same 8 as between tiles) */
+#panel { padding: 12px; gap: 8px; }
+/* status rows: the ring is 8 from the top, left and bottom; the last button 12 from the right;
+   the buttons belong together, so they stand closer to each other (8) than to the clock (12) */
+.status { padding: 8px 12px 8px 8px; gap: 12px; }
+.status .round + .round { margin-left: -4px; }
+.toprow { gap: 8px; }
+.tile { padding: 10px; }
+.tile .corner { top: 8px; right: 8px; }
+
+/* forms: every row is at least as tall as a button, so rows of text, ticks and fields keep one beat */
+.form { gap: 8px; }
+.form .row { min-height: 24px; }
+.form input[type=checkbox] { margin: 0; flex: none; }      /* the tick lines up with the left edge of the fields */
+.toggle { gap: 8px; }
+.form .actions { gap: 8px; padding-top: 4px; }
+.pillbtn { padding: 6px 12px; }
+/* "Delete" / "Stop sharing" have no background: their text lines up with the labels above */
+.form .actions .pillbtn.danger { padding: 6px 8px; margin-left: -8px; }
+.choices { gap: 8px; }
+.choices button { padding: 6px 12px; }
+
+/* the foot: 8 above and below its line, and everything in it the same height */
+.foot { padding-top: 8px; }
+.foot .chip { padding: 4px 10px; }
+.foot .ver { padding: 4px 8px; }
+.foot .update { padding: 4px 10px; }

@@ -488,8 +488,8 @@ pub fn newer(candidate: &str, current: &str) -> bool {
     }
 }
 
-#[tauri::command]
-async fn latest_version() -> Option<String> {
+// The newest released version's number, or None if GitHub could not be asked
+async fn released_version() -> Option<String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .user_agent("KaizeNotch")
@@ -498,8 +498,24 @@ async fn latest_version() -> Option<String> {
     // .../releases/latest redirects to .../releases/tag/v0.1.5
     let response = client.get(RELEASES).send().await.ok()?;
     let tag = response.url().path().rsplit('/').next()?.to_string();
-    let version = tag.strip_prefix('v')?.to_string();
+    Some(tag.strip_prefix('v')?.to_string())
+}
+
+// The quiet check (at start, and now and then while the app stays open): a newer version, or nothing
+#[tauri::command]
+async fn latest_version() -> Option<String> {
+    let version = released_version().await?;
     newer(&version, env!("CARGO_PKG_VERSION")).then_some(version)
+}
+
+// The owner pressed the version at the foot of the panel: a newer version, or None when this is the
+// latest. An error when GitHub could not be reached, so the panel can say so instead of "up to date".
+#[tauri::command]
+async fn check_update() -> Result<Option<String>, String> {
+    let version = released_version()
+        .await
+        .ok_or("Could not check for updates. Check your internet and try again.")?;
+    Ok(newer(&version, env!("CARGO_PKG_VERSION")).then_some(version))
 }
 
 #[tauri::command]
@@ -835,7 +851,8 @@ pub fn run() {
             share_now,
             share_set_live,
             share_set_sessions,
-            save_prayer
+            save_prayer,
+            check_update
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

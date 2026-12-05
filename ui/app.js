@@ -28,6 +28,7 @@ let rest = null;   // { name, endAt, remaining, paused }
 let collapseTimer = null;
 let lastHeight = 0;
 let update = null;   // a newer version's number, when GitHub has one
+let checking = false;   // the owner pressed the version to check for an update
 
 const MAX_NAME = 24;
 const $ = (sel) => document.querySelector(sel);
@@ -191,6 +192,8 @@ setInterval(() => {
   if (!rem || rem.phase !== "soon") return;
   const text = clock(rem.left);
   if (!run && !rest) { const pc = document.querySelector("#pill .clock"); if (pc) pc.textContent = text; }
+  const mid = document.querySelector("#pill .prayclock");
+  if (mid) mid.textContent = text;
   const el = document.querySelector("[data-prayclock]");
   if (el) el.textContent = text;
 }, 1000);
@@ -357,22 +360,22 @@ function renderPill() {
   const oval = (cls, inner, tint) => `<span class="oval ${cls}"${tint ? ` style="--t:${tint}"` : ""}>${inner}</span>`;
   let kind, html;
   pill.style.setProperty("--p", progress());
-  // a prayer is near while something else runs: a small moon beside the clock says so
+  // a prayer is near while something else runs: its countdown gets an oval of its own, in the middle
   const rem = reminder();
-  const mark = rem ? `<span class="praymark" title="${esc(rem.name)} ${esc(rem.label)}">${MOON}</span>` : "";
+  const mark = rem ? oval("mid", `<span class="ic">${MOON}</span><span class="prayclock" title="${esc(rem.name)} ${esc(rem.label)}">${rem.phase === "soon" ? clock(rem.left) : "Now"}</span>`, GOLD) : "";
   if (run) {
     const c = accent(run.name);
-    kind = "run:" + run.name + "|" + (run.detail || "") + (run.paused ? "|paused" : "") + (rem ? "|pray" : "");
+    kind = "run:" + run.name + "|" + (run.detail || "") + (run.paused ? "|paused" : "") + (rem ? "|pray:" + rem.phase : "");
     pill.style.setProperty("--c", c);
     html = `<span class="sheen"></span><span class="prog"></span>`
       + oval("subj", `<span class="ic">${catIcon(run.category)}</span><span class="name">${esc(run.detail || run.name)}</span>`, run.paused ? "var(--orange)" : esc(c))
-      + oval("time", `${mark}<span class="clock">${clock(run.remaining)}</span>`);
+      + mark + oval("time", `<span class="clock">${clock(run.remaining)}</span>`);
   } else if (rest) {
-    kind = "rest" + (rest.paused ? "|paused" : "") + (rem ? "|pray" : "");
+    kind = "rest" + (rest.paused ? "|paused" : "") + (rem ? "|pray:" + rem.phase : "");
     pill.style.setProperty("--c", "var(--blue)");
     html = `<span class="sheen"></span><span class="prog"></span>`
       + oval("subj", `<span class="ic">${ICON.cup}</span><span class="name">Break</span>`, rest.paused ? "var(--orange)" : "var(--blue)")
-      + oval("time", `${mark}<span class="clock">${clock(rest.remaining)}</span>`);
+      + mark + oval("time", `<span class="clock">${clock(rest.remaining)}</span>`);
   } else if (ui.flash) {
     kind = "flash:" + ui.flash;
     const f = ui.flash;
@@ -390,12 +393,12 @@ function renderPill() {
       + (rem.phase === "soon" ? oval("time", `<span class="clock">${clock(rem.left)}</span>`, GOLD) : oval("say", "Now", GOLD));
   } else {
     kind = "idle";
-    html = `<span class="dot idle"></span><span>KaizeNotch</span>` + oval("say quiet", `${timeLabel(todayTotal())} today`);
+    html = `<span class="dot idle"></span><span>KaizeNotch</span>${update ? `<span class="updot" title="v${esc(update)} is out">↑</span>` : ""}` + oval("say quiet", `${timeLabel(todayTotal())} today`);
   }
   const cls = urgencyClass() + (kind === "idle" ? " idle" : " busy") + (rest && !run ? " rest" : "") + (kind.startsWith("pray:") ? " pray" : "");
   if (pill.className !== cls) pill.className = cls;
   // rebuild only when what it shows changed, so its motion is never restarted by an ordinary redraw
-  const key = kind + "|" + (kind === "idle" ? timeLabel(todayTotal()) : "");
+  const key = kind + "|" + (kind === "idle" ? timeLabel(todayTotal()) + (update || "") : "");
   if (key !== lastPillKind) {
     pill.innerHTML = html;
     if (lastPillKind) pill.classList.add("swap");      // the ovals pop in when the pill changes what it says
@@ -608,14 +611,14 @@ function renderPanel() {
   const add = ui.adding
     ? `<div class="tile add" style="padding:8px"><input type="text" id="newName" maxlength="${MAX_NAME}" placeholder="Name, then Enter" value="${esc(ui.newName)}" style="width:100%;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px;outline:none"></div>`
     : `<button class="tile add" data-act="add" title="Add an activity"><span class="ring">${ICON.plus}</span><span class="meta">Add activity</span></button>`;
-  const foot = ui.flash ? `<span class="flash">${esc(ui.flash)}</span>` : ui.problem ? `<span style="color:#ff8c85">${esc(ui.problem)}</span>` : `<span><b class="chip">${timeLabel(todayTotal())} today</b>v${esc(S.version || "?")}${update ? ` <button class="update" data-act="update" title="Open the download page. With Scoop: quit KaizeNotch, then scoop update; scoop update kaizenotch">v${esc(update)} is out ↗</button>` : ""}</span>`;
+  const foot = ui.flash ? `<span class="flash">${esc(ui.flash)}</span>` : ui.problem ? `<span style="color:#ff8c85">${esc(ui.problem)}</span>` : `<span><b class="chip">${timeLabel(todayTotal())} today</b><button class="ver" data-act="checkupdate" title="Check for updates">${checking ? "Checking…" : "v" + esc(S.version || "?")}</button>${update ? `<button class="update" data-act="update" title="Open the download page. With Scoop: quit KaizeNotch, then scoop update; scoop update kaizenotch">Update v${esc(update)} ↗</button>` : ""}</span>`;
   // a redraw replaces the fields: remember the one in use (and the tab strip's scroll) to put them back
   const active = document.activeElement, keepId = active && active.id, keepAct = active && active.dataset && active.dataset.act;
   const sel = active && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
   const strip = document.querySelector("#panel .tabs"), keepScroll = strip ? strip.scrollLeft : 0;
   $("#panel").innerHTML = `${statusHTML()}${tabsHTML()}${formHTML()}
     <div class="grid${enterGrid ? " enter" : ""}">${list.map(tileHTML).join("")}${add}</div>
-    <div class="foot">${foot}<span class="links">${S.prayer ? `<button data-act="pray" title="Prayer times">${MOON}${(() => { const n = nextPrayer(); return n ? esc(n.name) + " " + esc(n.label) : "Prayer times"; })()}</button>` : ""}${share.available ? `<button data-act="share">${share.state === "on" ? '<span class="live"></span>Sharing is on' : ICON.share + "Share on the web"}</button>` : ""}<button data-act="report">${ICON.chart}Open my report</button></span></div>`;
+    <div class="foot">${foot}<span class="links">${S.prayer ? `<button data-act="pray" title="Prayer times">${MOON}${(() => { const n = nextPrayer(); return n ? esc(n.name) + " " + esc(n.label) : "Prayer times"; })()}</button>` : ""}${share.available ? `<button data-act="share" title="Share my report on the web">${share.state === "on" ? '<span class="live"></span>Sharing' : ICON.share + "Share"}</button>` : ""}<button data-act="report" title="Open my report">${ICON.chart}Report</button></span></div>`;
   enterGrid = false;
   const again = keepId ? document.getElementById(keepId) : keepAct ? document.querySelector(`#panel .form [data-act="${keepAct}"]`) : null;
   if (again && again !== document.activeElement) {
@@ -873,6 +876,21 @@ document.addEventListener("click", async (ev) => {
     case "praydismiss": { const r = reminder(); if (r) prayDismissed = r.key; render(); break; }
     case "report": invoke("open_report"); break;
     case "update": invoke("open_update"); break;
+    case "checkupdate": {
+      if (checking) break;
+      checking = true;
+      render();
+      let said = "";
+      try {
+        update = await invoke("check_update");
+        if (!update) said = "You have the latest version";
+      } catch (e) {
+        said = String(e);
+      }
+      checking = false;
+      if (said) flash(said, 4); else render();
+      break;
+    }
     case "askquit": cancelEdit(); ui.quitting = true; render(); break;
     case "quit": try { if (run) await stop(false); rest = null; await nowSettled(); } finally { invoke("quit_app"); } break;
     case "share":
@@ -1012,6 +1030,11 @@ listen("poke", () => {
   setTimeout(() => notch.classList.remove("pop"), 750);
 });
 setInterval(() => { if (!run && !rest) refreshState(); }, 5 * 60000);
+// A pill left open for days still hears of a new version: ask again every six hours
+setInterval(async () => {
+  const v = await invoke("latest_version").catch(() => null);
+  if (v && v !== update) { update = v; render(); }
+}, 6 * 3600000);
 // At the top edge of the screen the shape is drawn as part of the edge, like a notch
 // See-through background (tray menu > Transparent). On unless the owner switched it off.
 const setGlass = (on) => $("#notch").classList.toggle("glass", on !== false);
@@ -1027,5 +1050,5 @@ invoke("is_docked").then(setDocked).catch(() => {});
   share = await invoke("share_info");
   render();
   update = await invoke("latest_version").catch(() => null);
-  if (update && ui.open) render();
+  if (update) render();
 })();

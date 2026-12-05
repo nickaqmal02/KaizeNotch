@@ -42,11 +42,12 @@ It needs Windows 10 or 11. The installer fetches Microsoft's WebView2 runtime if
 | Pencil on a tile | Change the name, length, break, tab, choices, or habit / time only |
 | **+** after the tabs | Add your own category |
 | **Prayer times** (bottom of the panel) | Switch on a countdown to each prayer and pick your place (see below) |
-| **Share on the web** (bottom of the panel) | Get a link to your report, copy it, or stop sharing |
+| **Share** (bottom of the panel) | Get a link to your report, copy it, or stop sharing |
 | **✕** (top right of the panel) | Quit KaizeNotch |
 | Tray icon | The same: Open My Report, Share My Report on the Web, Start at Login, Quit. **Transparent** switches the see-through background on or off |
 
-When a newer version is out, the bottom of the panel says so (**v0.1.6 is out ↗**). To update:
+When a newer version is out, the bottom of the panel shows a green **Update v0.2.1 ↗** button and the
+pill carries a small green arrow. Press the version number at the bottom of the panel to check at any time. To update:
 with Scoop, quit KaizeNotch (✕) and run `scoop update` then `scoop update kaizenotch`; otherwise
 download and run the new installer. Opening KaizeNotch twice keeps the one already running.
 
@@ -59,8 +60,8 @@ The four built-in tabs are Academic, Health, Soul and Personal. Academic activit
 type the latitude and longitude) and the method used where you live.
 
 - Ten minutes before each prayer the pill turns golden and counts down to it (**Asar · 09:59**), with
-  a chime. At the time it says **Now**. If a pomodoro is running it is left alone: a small golden moon
-  sits beside the clock.
+  a chime. At the time it says **Now**. If a pomodoro is running it is left alone: its countdown
+  gets a golden oval of its own in the pill.
 - Open the panel to start that prayer's timer (▶), tick it as already prayed (✓), or hide the
   reminder (✕). The ▶ and ✓ need an activity with that prayer among its choices, like the built-in
   **Pray** (Subuh, Zohor, Asar, Maghrib, Isyak).
@@ -80,12 +81,12 @@ Everything stays on your computer, in plain files:
 session), `report.html` (the report, rebuilt after every session), `window.json` (where you dragged the pill)
 and `prayer.json` (your place and method for prayer times).
 
-The only thing the app does on the internet without being asked is one check, at start, of where
-GitHub's "latest release" points. Nothing about you is sent.
+The only thing the app does on the internet without being asked is a check, at start and every six
+hours, of where GitHub's "latest release" points. Nothing about you is sent.
 
 ## Sharing (off until you turn it on)
 
-**Share on the web** at the bottom of the panel (or the tray icon → **Share My Report on the Web…**) gives you a private link like
+**Share** at the bottom of the panel (or the tray icon → **Share My Report on the Web…**) gives you a private link like
 `https://…cloudfront.net/r/AbC123xyz789` that you can open on your phone or send to a friend.
 
 - No account, no password. The app gets a random link and a secret; the secret is kept in
