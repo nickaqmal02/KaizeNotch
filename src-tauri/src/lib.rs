@@ -3,6 +3,7 @@
 // report, sharing and quit. The timer itself runs in the page (ui/app.js); Rust owns the files, the
 // report, sharing, the window and the tray.
 
+pub mod prayer;
 pub mod report;
 pub mod share;
 pub mod store;
@@ -127,6 +128,7 @@ struct State {
     today_done: BTreeSet<String>,
     version: &'static str,
     transparent: bool,
+    prayer: prayer::View,
 }
 
 fn built_in_categories() -> Vec<CategoryView> {
@@ -165,6 +167,7 @@ fn state_of(app: &App) -> State {
         today_done: today_done.into_iter().collect(),
         version: env!("CARGO_PKG_VERSION"),
         transparent: *app.glass.lock().unwrap(),
+        prayer: prayer::view(&app.folder, Local::now()),
     }
 }
 
@@ -294,6 +297,16 @@ fn log_session(
     if session.actual_min >= 1.0 || session.completed {
         data_changed(&handle); // quick taps don't change the report enough to upload
     }
+    Ok(state_of(&app))
+}
+
+// Prayer times: the place, the method, and whether the reminders are on (kept in prayer.json)
+#[tauri::command]
+fn save_prayer(app: tauri::State<App>, settings: prayer::Settings) -> Result<State, String> {
+    settings
+        .checked()?
+        .save(&app.folder)
+        .map_err(|e| e.to_string())?;
     Ok(state_of(&app))
 }
 
@@ -821,7 +834,8 @@ pub fn run() {
             open_update,
             share_now,
             share_set_live,
-            share_set_sessions
+            share_set_sessions,
+            save_prayer
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

@@ -11,7 +11,7 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 // ---------- state ----------
-let S = { subjects: [], categories: [], todayMinutes: {}, todayDone: [] };
+let S = { subjects: [], categories: [], todayMinutes: {}, todayDone: [], prayer: null };
 const ui = {
   open: false, tab: "academic",
   adding: false, newName: "",
@@ -20,6 +20,7 @@ const ui = {
   choosing: null, choosingTick: false,
   flash: null, problem: "",
   sharing: false, quitting: false,
+  praying: false, pray: {}, prayProblem: "",
 };
 let share = { available: false, state: "off" };   // from Rust: state off | working | on, url, updated, error
 let run = null;    // { name, detail, category, planned, startedAt, endAt, remaining, paused }
@@ -63,6 +64,8 @@ const CAT_ICON = {
   bolt: '<path d="M9.2 1.5L3.6 9h3.9l-.9 5.5L12.4 7H8.4z" fill="currentColor"/>',
   music: '<path d="M6 12.4a1.8 1.8 0 1 1-1.1-1.6V3.6l7.1-1.6v8.4a1.8 1.8 0 1 1-1.1-1.6V5L6 6.1z" fill="currentColor"/>',
 };
+const MOON = `<svg viewBox="0 0 16 16" aria-hidden="true">${CAT_ICON.moon}</svg>`;
+const GOLD = "#e0a526";
 const catIcon = (key) => `<svg viewBox="0 0 16 16" aria-hidden="true">${CAT_ICON[cat(key).icon] || CAT_ICON.star}</svg>`;
 // Each activity has its own colour, the same one StudyNotch gives it on the Mac: the name is hashed
 // to a hue (so it is stable, and "SQL" is the same colour on both), at full, light saturation.
@@ -140,6 +143,58 @@ async function call(cmd, args) {
   }
 }
 
+// ---------- prayer times ----------
+// Rust works the times out from the place the owner chose (S.prayer.times: today's and tomorrow's).
+// Ten minutes before one, the pill counts down to it; at the time it says "Now" for a while. It goes
+// away when that prayer is ticked, started, or closed with the x.
+const PRAY_NOW_MINUTES = 15;
+let prayDismissed = "";            // the reminder the owner closed ("Asar|<its moment>")
+// The activity whose choices hold this prayer (Pray -> Asar), so it can be started or ticked
+function prayerActivity(name) {
+  const n = name.toLowerCase();
+  for (const s of S.subjects) {
+    const option = (s.options || []).find((o) => o.toLowerCase() === n);
+    if (option) return { s, option };
+  }
+  return null;
+}
+function reminder() {
+  const P = S.prayer;
+  if (!P || !P.settings.enabled) return null;
+  const now = Date.now(), before = P.remindMinutes * 60000, done = doneSet();
+  for (const t of P.times) {
+    const left = t.at - now;
+    if (left > before || left < -PRAY_NOW_MINUTES * 60000) continue;
+    const key = t.name + "|" + t.at;
+    if (key === prayDismissed) continue;
+    const hit = prayerActivity(t.name);
+    if (hit && t.day === 0 && done.has(hit.s.name + "|" + hit.option)) continue;
+    return { name: t.name, label: t.label, left: left / 1000, phase: left > 0 ? "soon" : "now", key, hit, total: before / 1000 };
+  }
+  return null;
+}
+// The next prayer still to come, for the foot of the panel ("Asar 16:30")
+function nextPrayer() {
+  const P = S.prayer;
+  return P && P.settings.enabled ? P.times.find((t) => t.at > Date.now()) : null;
+}
+// Once a second: show or hide the reminder when its moment comes, and keep its countdown moving
+let lastPray = "";
+setInterval(() => {
+  const rem = reminder(), k = rem ? rem.key + ":" + rem.phase : "";
+  if (k !== lastPray) {
+    lastPray = k;
+    if (rem) chime(rem.phase === "now");     // once ten minutes before, once at the time
+    render();
+    return;
+  }
+  if (!rem || rem.phase !== "soon") return;
+  const text = clock(rem.left);
+  if (!run && !rest) { const pc = document.querySelector("#pill .clock"); if (pc) pc.textContent = text; }
+  const el = document.querySelector("[data-prayclock]");
+  if (el) el.textContent = text;
+}, 1000);
+
 // ---------- the timer ----------
 function start(s, detail = null) {
   ui.choosing = null;
@@ -211,7 +266,7 @@ setInterval(() => {
 }, 250);
 
 // ---------- edits ----------
-function typing() { return ui.adding || ui.addingCat || ui.editing !== null || ui.sharing || ui.quitting; }
+function typing() { return ui.adding || ui.addingCat || ui.editing !== null || ui.sharing || ui.quitting || ui.praying; }
 
 async function saveSubjects(list) {
   S = await call("save_subjects", { subjects: list });
@@ -255,7 +310,7 @@ async function saveEdit() {
   await saveSubjects(list);
 }
 
-function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.catProblem = ""; render(); }
+function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.catProblem = ""; ui.prayProblem = ""; render(); }
 
 async function removeSubject(name) {
   ui.editing = null;
@@ -302,19 +357,22 @@ function renderPill() {
   const oval = (cls, inner, tint) => `<span class="oval ${cls}"${tint ? ` style="--t:${tint}"` : ""}>${inner}</span>`;
   let kind, html;
   pill.style.setProperty("--p", progress());
+  // a prayer is near while something else runs: a small moon beside the clock says so
+  const rem = reminder();
+  const mark = rem ? `<span class="praymark" title="${esc(rem.name)} ${esc(rem.label)}">${MOON}</span>` : "";
   if (run) {
     const c = accent(run.name);
-    kind = "run:" + run.name + "|" + (run.detail || "") + (run.paused ? "|paused" : "");
+    kind = "run:" + run.name + "|" + (run.detail || "") + (run.paused ? "|paused" : "") + (rem ? "|pray" : "");
     pill.style.setProperty("--c", c);
     html = `<span class="sheen"></span><span class="prog"></span>`
       + oval("subj", `<span class="ic">${catIcon(run.category)}</span><span class="name">${esc(run.detail || run.name)}</span>`, run.paused ? "var(--orange)" : esc(c))
-      + oval("time", `<span class="clock">${clock(run.remaining)}</span>`);
+      + oval("time", `${mark}<span class="clock">${clock(run.remaining)}</span>`);
   } else if (rest) {
-    kind = "rest" + (rest.paused ? "|paused" : "");
+    kind = "rest" + (rest.paused ? "|paused" : "") + (rem ? "|pray" : "");
     pill.style.setProperty("--c", "var(--blue)");
     html = `<span class="sheen"></span><span class="prog"></span>`
       + oval("subj", `<span class="ic">${ICON.cup}</span><span class="name">Break</span>`, rest.paused ? "var(--orange)" : "var(--blue)")
-      + oval("time", `<span class="clock">${clock(rest.remaining)}</span>`);
+      + oval("time", `${mark}<span class="clock">${clock(rest.remaining)}</span>`);
   } else if (ui.flash) {
     kind = "flash:" + ui.flash;
     const f = ui.flash;
@@ -325,11 +383,16 @@ function renderPill() {
     } else {
       html = oval("subj solo", `<span class="name">${esc(f)}</span>`, "var(--green)");
     }
+  } else if (rem) {
+    // the prayer's name in a golden oval, and the time left to it (or "Now")
+    kind = "pray:" + rem.key + ":" + rem.phase;
+    html = oval("subj", `<span class="ic">${MOON}</span><span class="name">${esc(rem.name)}</span>`, GOLD)
+      + (rem.phase === "soon" ? oval("time", `<span class="clock">${clock(rem.left)}</span>`, GOLD) : oval("say", "Now", GOLD));
   } else {
     kind = "idle";
     html = `<span class="dot idle"></span><span>KaizeNotch</span>` + oval("say quiet", `${timeLabel(todayTotal())} today`);
   }
-  const cls = urgencyClass() + (kind === "idle" ? " idle" : " busy") + (rest && !run ? " rest" : "");
+  const cls = urgencyClass() + (kind === "idle" ? " idle" : " busy") + (rest && !run ? " rest" : "") + (kind.startsWith("pray:") ? " pray" : "");
   if (pill.className !== cls) pill.className = cls;
   // rebuild only when what it shows changed, so its motion is never restarted by an ordinary redraw
   const key = kind + "|" + (kind === "idle" ? timeLabel(todayTotal()) : "");
@@ -341,6 +404,7 @@ function renderPill() {
   } else {
     const pc = pill.querySelector(".clock"), t0 = run || rest;
     if (pc && t0) pc.textContent = clock(t0.remaining);
+    else if (pc && rem) pc.textContent = clock(rem.left);
   }
   syncPillWidth();
 }
@@ -349,7 +413,7 @@ function renderPill() {
 // Growing: the window gets room first, then the shape widens. Shrinking: the other way round.
 let pillWide = false, wideToken = 0;
 function syncPillWidth() {
-  const want = !!(run || rest || ui.flash);
+  const want = !!(run || rest || ui.flash || reminder());
   if (want === pillWide) return;
   pillWide = want;
   const notch = $("#notch"), mine = ++wideToken;
@@ -362,7 +426,27 @@ function syncPillWidth() {
   }
 }
 
+// A prayer is near (or it is time): its own row, under whatever is running
+function prayerStatusHTML() {
+  const rem = reminder();
+  if (!rem) return "";
+  const soon = rem.phase === "soon";
+  const acts = rem.hit
+    ? `<button class="round" data-act="praystart" title="Start ${esc(rem.hit.s.name)} · ${esc(rem.hit.option)}">${ICON.play}</button>
+      <button class="round" data-act="praytick" title="Already prayed">${ICON.check}</button>` : "";
+  return `<div class="status pray" style="--c:${GOLD};--p:${soon ? Math.max(0, 100 * (1 - rem.left / rem.total)) : 100}">
+      <span class="ring big"><span class="ico">${MOON}</span></span>
+      <div class="label">${esc(rem.name)} <small>· ${esc(rem.label)}</small><br><small>${soon ? "Prayer time is near" : "It is time to pray"}</small></div>
+      <div class="clock" data-prayclock>${soon ? clock(rem.left) : "Now"}</div>
+      ${acts}<button class="round" data-act="praydismiss" title="Hide this reminder">${ICON.close}</button>
+    </div>`;
+}
+
 function statusHTML() {
+  return timerStatusHTML() + prayerStatusHTML();
+}
+
+function timerStatusHTML() {
   if (run) {
     const u = urgency();
     return `<div class="status ${u}${run.remaining <= 10 && !run.paused ? " last10" : ""}" style="--c:${esc(accent(run.name))};--p:${progress()}">
@@ -439,7 +523,47 @@ function shareHTML() {
   </div>`;
 }
 
+// Prayer times: on or off, the place, the method
+function prayerFormHTML() {
+  const e = ui.pray, P = S.prayer;
+  const cities = P.cities.map((c) => `<option value="${esc(c.name)}" ${!e.custom && c.name === e.city ? "selected" : ""}>${esc(c.name)}</option>`).join("")
+    + `<option value="__custom" ${e.custom ? "selected" : ""}>Somewhere else (type the coordinates)</option>`;
+  const methods = P.methods.map((m) => `<option value="${esc(m.key)}" ${m.key === e.method ? "selected" : ""}>${esc(m.label)}</option>`).join("");
+  const today = P.times.filter((t) => t.day === 0).map((t) => `${esc(t.name)} <b>${esc(t.label)}</b>`).join(" · ");
+  return `<div class="form">
+    <label class="row toggle"><span>Prayer</span><input type="checkbox" id="prayOn" ${e.enabled ? "checked" : ""}> show a countdown ${P.remindMinutes} minutes before each prayer</label>
+    <div class="row"><span>Place</span><select id="prayCity">${cities}</select></div>
+    ${e.custom ? `<div class="row"><span></span><input type="text" id="prayName" maxlength="40" placeholder="Name" value="${esc(e.city)}">
+      <input type="text" id="prayLat" inputmode="decimal" placeholder="Latitude (3.139)" value="${esc(e.lat)}">
+      <input type="text" id="prayLon" inputmode="decimal" placeholder="Longitude (101.687)" value="${esc(e.lon)}"></div>` : ""}
+    <div class="row"><span>Method</span><select id="prayMethod">${methods}</select></div>
+    <label class="row toggle"><span>Asar</span><input type="checkbox" id="prayHanafi" ${e.hanafi ? "checked" : ""}> Hanafi (the later Asar)</label>
+    ${today ? `<div class="row"><span>Today</span><span class="praytimes">${today}</span></div>` : ""}
+    <div class="row"><span></span><span style="color:var(--muted)">Worked out on this computer from the place; nothing is sent. A mosque's timetable can differ by a few minutes.</span></div>
+    ${ui.prayProblem ? `<div class="problem">${esc(ui.prayProblem)}</div>` : ""}
+    <div class="actions"><button class="pillbtn" data-act="cancel">Cancel</button><button class="pillbtn primary" data-act="praysave">Save</button></div>
+  </div>`;
+}
+
+async function savePrayer() {
+  const e = ui.pray, lat = Number(e.lat), lon = Number(e.lon);
+  if (String(e.lat).trim() === "" || String(e.lon).trim() === "" || !isFinite(lat) || !isFinite(lon)) {
+    ui.prayProblem = "Type the latitude and longitude as numbers, like 3.139 and 101.687";
+    return render();
+  }
+  try {
+    S = await invoke("save_prayer", { settings: { enabled: !!e.enabled, city: e.city, lat, lon, method: e.method, hanafi: !!e.hanafi } });
+    ui.praying = false;
+    ui.prayProblem = "";
+    prayDismissed = "";
+  } catch (err) {
+    ui.prayProblem = String(err);
+  }
+  render();
+}
+
 function formHTML() {
+  if (ui.praying) return prayerFormHTML();
   if (ui.quitting) {
     return `<div class="form">
       <div class="row"><span>Quit?</span><span>KaizeNotch closes and the pill disappears until you open it again.${run ? " The running session is saved first." : ""}</span></div>
@@ -491,7 +615,7 @@ function renderPanel() {
   const strip = document.querySelector("#panel .tabs"), keepScroll = strip ? strip.scrollLeft : 0;
   $("#panel").innerHTML = `${statusHTML()}${tabsHTML()}${formHTML()}
     <div class="grid${enterGrid ? " enter" : ""}">${list.map(tileHTML).join("")}${add}</div>
-    <div class="foot">${foot}<span class="links">${share.available ? `<button data-act="share">${share.state === "on" ? '<span class="live"></span>Sharing is on' : ICON.share + "Share on the web"}</button>` : ""}<button data-act="report">${ICON.chart}Open my report</button></span></div>`;
+    <div class="foot">${foot}<span class="links">${S.prayer ? `<button data-act="pray" title="Prayer times">${MOON}${(() => { const n = nextPrayer(); return n ? esc(n.name) + " " + esc(n.label) : "Prayer times"; })()}</button>` : ""}${share.available ? `<button data-act="share">${share.state === "on" ? '<span class="live"></span>Sharing is on' : ICON.share + "Share on the web"}</button>` : ""}<button data-act="report">${ICON.chart}Open my report</button></span></div>`;
   enterGrid = false;
   const again = keepId ? document.getElementById(keepId) : keepAct ? document.querySelector(`#panel .form [data-act="${keepAct}"]`) : null;
   if (again && again !== document.activeElement) {
@@ -506,8 +630,8 @@ function renderPanel() {
   }
   // forms and the status row animate in only when they are new, not on every redraw
   const form = document.querySelector("#panel .form"), status = document.querySelector("#panel .status");
-  const formKind = ui.quitting ? "quit" : ui.sharing ? "share" : ui.addingCat ? "cat" : ui.editing !== null ? "edit" : ui.choosing ? "choose:" + ui.choosing.name : "";
-  const statusKind = run ? "run:" + run.name : rest ? "rest" : "";
+  const formKind = ui.praying ? "pray" : ui.quitting ? "quit" : ui.sharing ? "share" : ui.addingCat ? "cat" : ui.editing !== null ? "edit" : ui.choosing ? "choose:" + ui.choosing.name : "";
+  const statusKind = run ? "run:" + run.name : rest ? "rest" : lastPray;
   if (form && formKind !== lastForm) form.classList.add("enter");
   if (status && statusKind !== lastStatus) status.classList.add("enter");
   lastForm = formKind;
@@ -735,6 +859,18 @@ document.addEventListener("click", async (ev) => {
     case "min-": ui.edit.minutes = Math.max(1, Math.floor((ui.edit.minutes - 1) / 5) * 5); render(); break;
     case "brk+": ui.edit.breakMinutes = Math.min(60, ui.edit.breakMinutes + 1); render(); break;
     case "brk-": ui.edit.breakMinutes = Math.max(0, ui.edit.breakMinutes - 1); render(); break;
+    case "pray": {
+      cancelEdit();
+      const cur = S.prayer.settings;
+      ui.pray = { ...cur, custom: !S.prayer.cities.some((c) => c.name === cur.city) };
+      ui.praying = true;
+      render();
+      break;
+    }
+    case "praysave": await savePrayer(); break;
+    case "praystart": { const r = reminder(); if (r && r.hit) { prayDismissed = r.key; start(r.hit.s, r.hit.option); } break; }
+    case "praytick": { const r = reminder(); if (r && r.hit) await checkIn(r.hit.s, r.hit.option); break; }
+    case "praydismiss": { const r = reminder(); if (r) prayDismissed = r.key; render(); break; }
     case "report": invoke("open_report"); break;
     case "update": invoke("open_update"); break;
     case "askquit": cancelEdit(); ui.quitting = true; render(); break;
@@ -772,6 +908,19 @@ document.addEventListener("input", (ev) => {
   if (t.id === "editOptions") ui.edit.options = t.value;
   if (t.id === "editHabit") ui.edit.isHabit = t.checked;
   if (t.id === "editCat") { ui.edit.category = t.value; render(); }
+  if (t.id === "prayOn") ui.pray.enabled = t.checked;
+  if (t.id === "prayHanafi") ui.pray.hanafi = t.checked;
+  if (t.id === "prayMethod") ui.pray.method = t.value;
+  if (t.id === "prayName") ui.pray.city = t.value;
+  if (t.id === "prayLat") ui.pray.lat = t.value;
+  if (t.id === "prayLon") ui.pray.lon = t.value;
+  if (t.id === "prayCity") {
+    // a city from the list brings its coordinates and its usual method; "somewhere else" opens the fields
+    const c = S.prayer.cities.find((x) => x.name === t.value);
+    if (c) ui.pray = { ...ui.pray, custom: false, city: c.name, lat: c.lat, lon: c.lon, method: c.method };
+    else ui.pray = { ...ui.pray, custom: true, city: ui.pray.custom ? ui.pray.city : "" };
+    render();
+  }
 });
 document.addEventListener("change", async (ev) => {
   if (ev.target.id === "shareSessions") {
@@ -794,6 +943,7 @@ document.addEventListener("keydown", async (ev) => {
   if (id === "newName") await addSubject();
   else if (id === "catName") await addCategory();
   else if (id === "editName" || id === "editOptions") await saveEdit();
+  else if (id === "prayName" || id === "prayLat" || id === "prayLon") await savePrayer();
 });
 document.addEventListener("contextmenu", (ev) => ev.preventDefault());
 // Clicked away to another app with an empty "new activity" or "new tab" box open: close it, so the panel can close
