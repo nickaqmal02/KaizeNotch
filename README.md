@@ -46,7 +46,7 @@ It needs Windows 10 or 11. The installer fetches Microsoft's WebView2 runtime if
 | **✕** (top right of the panel) | Quit KaizeNotch |
 | Tray icon | The same: Open My Report, Share My Report on the Web, Start at Login, Quit. **Transparent** switches the see-through background on or off |
 
-When a newer version is out, the bottom of the panel shows a green **Update v0.2.1 ↗** button and the
+When a newer version is out, the bottom of the panel shows a green **Update v0.3.0 ↗** button and the
 pill carries a small green arrow. Press the version number at the bottom of the panel to check at any time. To update:
 with Scoop, quit KaizeNotch (✕) and run `scoop update` then `scoop update kaizenotch`; otherwise
 download and run the new installer. Opening KaizeNotch twice keeps the one already running.
