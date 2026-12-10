@@ -320,7 +320,7 @@ async function saveEdit() {
   await saveSubjects(list);
 }
 
-function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.startup = false; ui.people = false; ui.acct.password = ""; ui.acct.sure = false; ui.catProblem = ""; ui.prayProblem = ""; ui.startupProblem = ""; render(); }
+function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.startup = false; ui.people = false; ui.acct.password = ""; ui.acct.sure = false; ui.acct.newName = null; ui.catProblem = ""; ui.prayProblem = ""; ui.startupProblem = ""; render(); }
 
 async function removeSubject(name) {
   ui.editing = null;
@@ -662,7 +662,8 @@ function audienceHTML(busy) {
   const count = now === "selected" ? (names.length ? ` ${names.length} selected.` : " Nobody is selected yet, so nobody sees you.") : "";
   return `<div class="paud">
     <div class="paudtop"><b>Who sees me</b><div class="seg" role="radiogroup" aria-label="Who sees me">${seg}</div></div>
-    <span class="pdesc">${AUDIENCE[now][1]}${count}${now !== "private" ? " Never the activity's name." : ""}</span>${picker}
+    <span class="pdesc">${AUDIENCE[now][1]}${count}</span>${picker}
+    ${now !== "private" ? `<label class="pdetail" title="Off: only the category is shown"><input type="checkbox" id="showDetail" ${account.detail ? "checked" : ""}${busy}> Also show the activity's name, like <b>Personal · Eat</b></label>` : ""}
   </div>`;
 }
 async function setAudience(audience, allow) {
@@ -737,8 +738,10 @@ function peopleRowsHTML() {
   return head + `<div class="plist">` + rows.map(({ p, st }) => {
     const c = st.state !== "idle" && /^#[0-9a-fA-F]{6}$/.test(p.color || "") ? p.color : "";
     const total = (p.planned || 0) * 60, done = st.state !== "idle" && total > 0 ? Math.min(100, Math.max(0, (1 - st.left / total) * 100)) : 0;
-    const what = st.state === "running" ? "Focusing" + (p.category ? " · " + esc(p.category) : "") : st.state === "break" ? "On a break"
-      : st.state === "paused" ? "Paused" + (p.category ? " · " + esc(p.category) : "") : "Not focusing";
+    // "Personal · Eat": the activity's name is there only if its owner chose to show it
+    const doing = (p.category ? " · " + esc(p.category) : "") + (typeof p.activity === "string" && p.activity ? " · " + esc(p.activity.slice(0, 40)) : "");
+    const what = st.state === "running" ? "Focusing" + doing : st.state === "break" ? "On a break"
+      : st.state === "paused" ? "Paused" + doing : "Not focusing";
     const me = account.username && String(p.username).toLowerCase() === account.username.toLowerCase();
     const pick = !me && ui.nudgeTo === p.username;
     const can = !me && /^[A-Za-z0-9_]{3,20}$/.test(p.username);
@@ -767,6 +770,8 @@ function peopleFormHTML() {
   if (account.signedIn) {
     return `<div class="form">
       <div class="row"><span>Account</span><span>Logged in as <b>${esc(account.username)}</b></span></div>
+      <div class="row"><span>Username</span><input type="text" id="acNew" maxlength="20" placeholder="3 to 20 letters, digits or _" value="${esc(a.newName == null ? account.username : a.newName)}" autocomplete="off" spellcheck="false"${busy}><button class="pillbtn" data-act="acrename"${busy}${(a.newName == null ? account.username : a.newName.trim()) === account.username ? " disabled" : ""}>Change</button></div>
+      <div class="row"><span></span><span style="color:var(--muted)">A new username is what other people see. You still log in with your email or your first username.</span></div>
       <div class="row"><span></span><span style="color:var(--muted)">Logging out takes you off the People list and makes this computer forget the account. You can log in again any time.</span></div>
       ${problem}
       ${a.sure ? `<div class="actions"><span style="flex:1;color:#ff8c85;font-size:11px;align-self:center">Delete your account for good?</span><button class="pillbtn" data-act="acnotsure">Keep it</button><button class="pillbtn danger" data-act="acdelete"${busy}>Delete account</button></div>`
@@ -845,6 +850,14 @@ const acctActions = {
   acreset: () => acct(async (a) => {
     await invoke("account_reset", { name: a.name, code: a.code, password: a.password });
     a.mode = "login"; a.code = ""; a.password = ""; a.note = "Password changed. Log in with the new one.";
+  }),
+  acrename: () => acct(async (a) => {
+    const name = (a.newName || "").trim().replace(/^@/, "");
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(name)) throw "Usernames are 3 to 20 letters, digits or _.";
+    account = await invoke("account_rename", { username: name });
+    a.newName = null; people = null; lastNow = "";
+    a.note = "Your username is now " + account.username + ".";
+    loadPeople();
   }),
   aclogout: () => acct(async (a) => { account = await invoke("account_log_out"); people = null; ui.allow = null; ui.audPick = null; ui.audAdd = ""; a.sure = false; leavePeople(); }),
   acdelete: () => acct(async (a) => { account = await invoke("account_delete"); people = null; a.sure = false; a.name = ""; leavePeople(); a.note = "Your account was deleted."; }),
@@ -1247,7 +1260,7 @@ document.addEventListener("click", async (ev) => {
     case "aud": await pickAudience(el.dataset.aud); break;
     case "audadd": await addAllowed(); break;
     case "audremove": await removeAllowed(el.dataset.name); break;
-    case "aclogin": case "accreate": case "acconfirm": case "acresend": case "acforgot": case "acreset": case "aclogout": case "acdelete":
+    case "aclogin": case "accreate": case "acconfirm": case "acresend": case "acforgot": case "acreset": case "aclogout": case "acdelete": case "acrename":
       await acctActions[act]();
       break;
     case "sharecopy": await invoke("share_copy"); flash("Link copied", 3); break;
@@ -1266,6 +1279,11 @@ document.addEventListener("input", (ev) => {
   if (t.id === "editCat") { ui.edit.category = t.value; render(); }
   if (t.id === "audAdd") ui.audAdd = t.value;
   if (t.id === "acName") ui.acct.name = t.value;
+  if (t.id === "acNew") {      // the Change button wakes up when the name is a different one
+    ui.acct.newName = t.value;
+    const b = document.querySelector('[data-act="acrename"]');
+    if (b) b.disabled = t.value.trim() === account.username;
+  }
   if (t.id === "acEmail") ui.acct.email = t.value;
   if (t.id === "acPass") ui.acct.password = t.value;
   if (t.id === "acCode") ui.acct.code = t.value;
@@ -1295,6 +1313,11 @@ document.addEventListener("change", async (ev) => {
   }
   if (ev.target.id === "editHabit") ui.edit.isHabit = ev.target.checked;
   if (ev.target.id === "autoOn") await setStartup(ev.target.checked);
+  if (ev.target.id === "showDetail") {
+    try { account = await invoke("account_detail", { on: ev.target.checked }); lastNow = ""; }   // say it at once
+    catch (err) { ui.acct.problem = String(err); }
+    render();
+  }
 });
 document.addEventListener("keydown", async (ev) => {
   const id = ev.target.id;
@@ -1306,6 +1329,7 @@ document.addEventListener("keydown", async (ev) => {
     const m = ui.acct.mode;
     await acctActions[m === "signup" ? "accreate" : m === "code" ? "acconfirm" : m === "reset" ? "acreset" : "aclogin"]();
   }
+  else if (id === "acNew") { if ((ui.acct.newName || "").trim() && ui.acct.newName.trim() !== account.username) await acctActions.acrename(); }
   else if (id === "audAdd") await addAllowed();
   else if (id === "newName") await addSubject();
   else if (id === "catName") await addCategory();
@@ -1473,6 +1497,7 @@ listen("autostart", () => refreshState());
   share = await invoke("share_info");
   account = await invoke("account_info").catch(() => account);
   render();
+  invoke("speed_page_ready", { ms: performance.now() }).catch(() => {});   // for the speed log (perf/speed.ipynb)
   update = await invoke("latest_version").catch(() => null);
   if (update) render();
 })();

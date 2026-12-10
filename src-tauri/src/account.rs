@@ -76,8 +76,11 @@ pub fn password_problem(password: &str) -> Option<&'static str> {
 }
 
 // What other people may see of what is running: the state, the category and the times. The page's
-// status also carries the activity's name and choice (for the owner's own shared report): dropped here.
-pub fn people_status(status: &Value) -> Value {
+// status also carries the activity's name and choice (for the owner's own shared report): the choice
+// is always dropped here, and the name goes only when the owner switched that on (`with_name`), as
+// "activity": the list then says "Personal · Eat".
+pub const ACTIVITY_MAX: usize = 40;
+pub fn people_status(status: &Value, with_name: bool) -> Value {
     let state = status["state"].as_str().unwrap_or("idle");
     if !matches!(state, "running" | "paused" | "break") {
         return json!({"state": "idle"});
@@ -92,6 +95,19 @@ pub fn people_status(status: &Value) -> Value {
         for key in ["category", "color"] {
             if let Some(t) = status[key].as_str().filter(|t| !t.is_empty()) {
                 out[key] = json!(t.chars().take(24).collect::<String>());
+            }
+        }
+        if with_name {
+            // one line of plain text
+            let name: String = status["name"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !name.is_empty() {
+                out["activity"] = json!(name.chars().take(ACTIVITY_MAX).collect::<String>());
             }
         }
     }
@@ -143,6 +159,7 @@ pub fn says_the_same(said: &Value, age: f64, new: &Value) -> bool {
     if said["state"] != new["state"]
         || said["category"] != new["category"]
         || said["color"] != new["color"]
+        || said["activity"] != new["activity"]
     {
         return false;
     }
@@ -226,6 +243,9 @@ struct Saved {
     audience: String,
     #[serde(default)]
     allow: Vec<String>,
+    // also show the activity's name in the list ("Personal · Eat"); off until the owner says so
+    #[serde(default)]
+    detail: bool,
     // when the newest nudge that was already announced was sent (the server's clock, seconds)
     #[serde(default)]
     nudge_seen: i64,
@@ -379,7 +399,8 @@ impl Account {
         match &i.saved {
             Some(s) => {
                 json!({"available": true, "signedIn": true, "username": s.username, "show": s.show,
-                    "audience": if s.show { s.audience.as_str() } else { "private" }, "allow": s.allow})
+                    "audience": if s.show { s.audience.as_str() } else { "private" }, "allow": s.allow,
+                    "detail": s.detail})
             }
             None => {
                 json!({"available": true, "signedIn": false, "show": false, "audience": "private", "allow": []})
@@ -427,6 +448,14 @@ impl Account {
     // ---- the sign-in service ----
 
     async fn signin(&self, action: &str, body: Value) -> Result<Value, Problem> {
+        let started = Instant::now();
+        let result = self.signin_call(action, body).await;
+        let reached = !matches!(&result, Err(p) if p.kind == "network");
+        crate::speed::since(&self.folder, &format!("signin {action}"), started, reached);
+        result
+    }
+
+    async fn signin_call(&self, action: &str, body: Value) -> Result<Value, Problem> {
         let resp = self
             .client
             .post(format!("{}/", self.signin))
@@ -549,6 +578,14 @@ impl Account {
         let Some(username) = me["username"].as_str().filter(|u| valid_username(u)) else {
             return Err(Problem::new("", ""));
         };
+        // the same person logging in again keeps this computer's choice about the activity's name
+        let detail = self
+            .inner
+            .lock()
+            .unwrap()
+            .saved
+            .as_ref()
+            .is_some_and(|s| s.detail && s.username.eq_ignore_ascii_case(username));
         self.forget();
         if !save_key(KEYRING_SERVICE, username, refresh) {
             return Err(Problem::plain(
@@ -563,6 +600,7 @@ impl Account {
                 show,
                 audience,
                 allow,
+                detail,
                 nudge_seen: 0,
             });
             i.access = Some((access.to_string(), expiry(auth)));
@@ -645,6 +683,10 @@ impl Account {
         {
             return Err(Problem::new("network", ""));
         }
+        // a username that was changed is given up too (best effort: an unknown route is fine)
+        let _ = self
+            .people_call(reqwest::Method::DELETE, "people/name", None, &token)
+            .await;
         self.signin("DeleteUser", json!({"AccessToken": token}))
             .await?;
         self.forget();
@@ -654,6 +696,21 @@ impl Account {
     // ---- People ----
 
     async fn people_call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+        token: &str,
+    ) -> Result<Value, ApiError> {
+        let (started, what) = (Instant::now(), format!("{method} {path}"));
+        let result = self.people_call_once(method, path, body, token).await;
+        // "ok" means the service answered (also with a no): the time is the service's speed
+        let reached = !matches!(result, Err(ApiError::Other));
+        crate::speed::since(&self.folder, &what, started, reached);
+        result
+    }
+
+    async fn people_call_once(
         &self,
         method: reqwest::Method,
         path: &str,
@@ -771,6 +828,98 @@ impl Account {
         }
     }
 
+    // Also show the activity's name in the list, or not. Kept on this computer; the next status says it.
+    pub fn set_detail(&self, on: bool) {
+        {
+            let mut i = self.inner.lock().unwrap();
+            if let Some(s) = i.saved.as_mut() {
+                s.detail = on;
+            }
+            i.now_said = None;
+        }
+        self.persist();
+    }
+
+    // A new username. The service keeps it (the account still logs in with its email or its first
+    // username); this computer moves its saved key to the new name.
+    pub async fn rename(&self, new: &str) -> Result<(), Problem> {
+        let new = new.trim().trim_start_matches('@');
+        if !valid_username(new) {
+            return Err(Problem::plain(
+                "Usernames are 3 to 20 letters, digits or _.",
+            ));
+        }
+        let old = self
+            .inner
+            .lock()
+            .unwrap()
+            .saved
+            .as_ref()
+            .map(|s| s.username.clone())
+            .unwrap_or_default();
+        if new == old {
+            return Err(Problem::plain("That is your username already."));
+        }
+        let Some(token) = self.access().await else {
+            return Err(Problem::plain("Log in again first."));
+        };
+        let said = match self
+            .people_call(
+                reqwest::Method::PUT,
+                "people/name",
+                Some(json!({"username": new})),
+                &token,
+            )
+            .await
+        {
+            Ok(said) => said,
+            Err(ApiError::NotShown) => {
+                return Err(Problem::plain("That username is taken. Try another."))
+            }
+            Err(ApiError::TooSoon) => {
+                return Err(Problem::plain(
+                    "You just changed it. Wait a minute and try again.",
+                ))
+            }
+            Err(ApiError::Gone) => {
+                return Err(Problem::plain(
+                    "Changing a username is not available yet. Try again later.",
+                ))
+            }
+            Err(ApiError::SignedOut) => {
+                self.inner.lock().unwrap().access = None;
+                return Err(Problem::plain("Log in again first."));
+            }
+            Err(ApiError::Other) => return Err(Problem::new("network", "")),
+        };
+        let Some(name) = said["username"].as_str().filter(|u| valid_username(u)) else {
+            return Err(Problem::new("", ""));
+        };
+        // the saved key moves with the name (Windows reads "Nik" and "nik" as one name: when only
+        // capitals changed there is nothing to move, and nothing may be deleted)
+        if !old.eq_ignore_ascii_case(name) {
+            let moved = read_key(KEYRING_SERVICE, &old)
+                .is_some_and(|key| save_key(KEYRING_SERVICE, name, &key));
+            if !moved {
+                // the name did change at the service; this computer just has to log in again
+                self.forget();
+                return Err(Problem::plain(
+                    "Your username was changed, but this computer could not keep the log in. Log in again.",
+                ));
+            }
+            delete_key(KEYRING_SERVICE, &old);
+        }
+        {
+            let mut i = self.inner.lock().unwrap();
+            if let Some(s) = i.saved.as_mut() {
+                s.username = name.to_string();
+            }
+            i.now_said = None;
+        }
+        self.persist();
+        Ok(())
+    }
+
     // Tap someone in the list: one of the fixed messages reaches their pill. Both must be shown.
     pub async fn nudge(&self, to: &str, kind: i64) -> Result<(), Problem> {
         if !valid_username(to) || !(0..NUDGE_KINDS).contains(&kind) {
@@ -848,12 +997,14 @@ impl Account {
 
     // Everyone who chose to be shown to anyone. Public (the site keeps it for a few seconds).
     async fn public_people(&self) -> Result<Value, Problem> {
+        let started = Instant::now();
         let resp = self
             .client
             .get(format!("{}/api/people", self.site))
             .send()
-            .await
-            .map_err(|_| Problem::new("network", ""))?;
+            .await;
+        crate::speed::since(&self.folder, "GET site/api/people", started, resp.is_ok());
+        let resp = resp.map_err(|_| Problem::new("network", ""))?;
         if !resp.status().is_success() {
             return Err(Problem::plain(
                 "The list could not be loaded. Try again in a moment.",
@@ -871,7 +1022,14 @@ impl Account {
         if !self.shown() {
             return true;
         }
-        let status = people_status(status);
+        let with_name = self
+            .inner
+            .lock()
+            .unwrap()
+            .saved
+            .as_ref()
+            .is_some_and(|s| s.detail);
+        let status = people_status(status, with_name);
         {
             let mut i = self.inner.lock().unwrap();
             // the page repeats its status every 30 seconds; the list counts down by itself, so a
@@ -1078,7 +1236,7 @@ mod tests {
     fn the_activitys_name_never_goes_to_the_list() {
         let page = json!({"state": "running", "name": "Secret thesis", "detail": "chapter 4",
                           "category": "Academic", "color": "#3987e5", "remaining": 899.6, "planned": 25});
-        let out = people_status(&page);
+        let out = people_status(&page, false);
         assert_eq!(
             out,
             json!({"state": "running", "category": "Academic", "color": "#3987e5", "remaining": 900, "planned": 25})
@@ -1087,21 +1245,51 @@ mod tests {
     }
 
     #[test]
+    fn the_activitys_name_goes_only_when_the_owner_switched_it_on() {
+        let page = json!({"state": "running", "name": "  Eat\n lunch ", "detail": "chapter 4",
+                          "category": "Personal", "color": "#3987e5", "remaining": 600, "planned": 25});
+        let out = people_status(&page, true);
+        assert_eq!(out["activity"], "Eat lunch");
+        assert!(!out.to_string().contains("chapter")); // the choice never goes
+        let long = json!({"state": "paused", "name": "x".repeat(90), "remaining": 5});
+        assert_eq!(
+            people_status(&long, true)["activity"]
+                .as_str()
+                .unwrap()
+                .len(),
+            ACTIVITY_MAX
+        );
+        // a break has no activity, and an empty name is not sent
+        let rest = json!({"state": "break", "name": "Break", "remaining": 120});
+        assert!(people_status(&rest, true).get("activity").is_none());
+        let blank = json!({"state": "running", "name": " ", "remaining": 120});
+        assert!(people_status(&blank, true).get("activity").is_none());
+        // a new activity in the same category is news for the list
+        let (a, b) = (
+            json!({"state": "running", "category": "Personal", "activity": "Eat", "remaining": 600}),
+            json!({"state": "running", "category": "Personal", "activity": "Gym", "remaining": 600}),
+        );
+        assert!(says_the_same(&a, 0.0, &a));
+        assert!(!says_the_same(&a, 0.0, &b));
+    }
+
+    #[test]
     fn a_break_says_no_category_and_anything_else_is_idle() {
         let rest = people_status(
             &json!({"state": "break", "name": "Break", "category": "Academic", "remaining": 120, "planned": 5}),
+            false,
         );
         assert_eq!(
             rest,
             json!({"state": "break", "remaining": 120, "planned": 5})
         );
         assert_eq!(
-            people_status(&json!({"state": "dancing"})),
+            people_status(&json!({"state": "dancing"}), false),
             json!({"state": "idle"})
         );
-        assert_eq!(people_status(&json!({})), json!({"state": "idle"}));
+        assert_eq!(people_status(&json!({}), false), json!({"state": "idle"}));
         assert_eq!(
-            people_status(&json!({"state": "idle", "category": "x"})),
+            people_status(&json!({"state": "idle", "category": "x"}), false),
             json!({"state": "idle"})
         );
     }
@@ -1165,8 +1353,10 @@ mod tests {
 
     #[test]
     fn a_long_category_is_cut() {
-        let out =
-            people_status(&json!({"state": "paused", "category": "C".repeat(80), "remaining": 5}));
+        let out = people_status(
+            &json!({"state": "paused", "category": "C".repeat(80), "remaining": 5}),
+            false,
+        );
         assert_eq!(out["category"].as_str().unwrap().len(), 24);
     }
 

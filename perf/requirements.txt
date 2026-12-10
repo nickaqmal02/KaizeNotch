@@ -1,0 +1,4 @@
+# For perf/speed.ipynb:  python -m pip install -r perf/requirements.txt
+jupyterlab>=4
+pandas>=2
+matplotlib>=3.8

@@ -215,6 +215,25 @@ fn read_run_value() -> Option<String> {
         .ok()
 }
 
+// The setup program (the .exe installer) asks "Open KaizeNotch every time Windows starts?" itself
+// and leaves this mark, whatever the answer, so the app does not ask the same thing again
+// (src-tauri/windows/hooks.nsh writes it; keep the two in step).
+pub const SETUP_KEY: &str = r"Software\KaizeNotch";
+pub const SETUP_ASKED: &str = "StartupAsked";
+
+#[cfg(windows)]
+pub fn asked_by_setup() -> bool {
+    windows_registry::CURRENT_USER
+        .open(SETUP_KEY)
+        .and_then(|key| key.get_string(SETUP_ASKED))
+        .is_ok()
+}
+
+#[cfg(not(windows))]
+pub fn asked_by_setup() -> bool {
+    false
+}
+
 // Only Windows keeps its entry in a value that can be read back; elsewhere there is nothing to mend
 #[cfg(not(windows))]
 fn read_run_value() -> Option<String> {

@@ -8,6 +8,7 @@ pub mod autostart;
 pub mod prayer;
 pub mod report;
 pub mod share;
+pub mod speed;
 pub mod store;
 
 use chrono::Local;
@@ -43,6 +44,8 @@ pub struct App {
     glass: Mutex<bool>, // see-through background (tray menu > Transparent); kept in settings.json
     autostart: Option<autostart::Autostart>, // None when the system cannot say where the program is
     autostart_choice: Mutex<autostart::Choice>, // has the owner decided yet (autostart.json)
+    started: std::time::Instant, // when the program began, for the speed log
+    page_marked: std::sync::atomic::AtomicBool, // the page's start is written to the speed log once
 }
 
 fn load_glass(folder: &std::path::Path) -> bool {
@@ -496,7 +499,7 @@ async fn share_now(handle: AppHandle, status: serde_json::Value) -> Result<(), S
         let app = handle.state::<App>();
         (app.share.clone(), app.account.clone())
     };
-    // the People list gets its own, smaller status (never the activity's name)
+    // the People list gets its own, smaller status (the activity's name only if the owner shows it)
     let listed = match &account {
         Some(account) => account.now(&status).await,
         None => true,
@@ -642,6 +645,38 @@ async fn account_audience(
         .await
         .map_err(|p| p.text)?;
     Ok(a.view())
+}
+
+// A new username (the account still logs in with its email or its first username)
+#[tauri::command]
+async fn account_rename(handle: AppHandle, username: String) -> Result<serde_json::Value, String> {
+    let a = the_account(&handle)?;
+    a.rename(&username).await.map_err(|p| p.text)?;
+    Ok(a.view())
+}
+
+// Also show the activity's name in the People list ("Personal · Eat"), or only the category
+#[tauri::command]
+fn account_detail(handle: AppHandle, on: bool) -> Result<serde_json::Value, String> {
+    let a = the_account(&handle)?;
+    a.set_detail(on);
+    Ok(a.view())
+}
+
+// The page is drawn for the first time: `ms` is how long the page itself took (its own clock), and
+// the time since the program began is taken here. Once per run; only these two fixed names.
+#[tauri::command]
+fn speed_page_ready(app: tauri::State<App>, ms: f64) {
+    if app
+        .page_marked
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    if ms.is_finite() && (0.0..600_000.0).contains(&ms) {
+        speed::record(&app.folder, "page first render", ms as u64, true);
+    }
+    speed::since(&app.folder, "start to page", app.started, true);
 }
 
 #[tauri::command]
@@ -1040,6 +1075,7 @@ fn on_tray_menu(handle: &AppHandle, id: &str) {
 // MARK: start
 
 pub fn run() {
+    let started = std::time::Instant::now();
     let folder = store::default_folder();
     let share = share::api_url().map(|api| Arc::new(Share::new(api, folder.clone())));
     let account = share::api_url()
@@ -1057,6 +1093,8 @@ pub fn run() {
             glass: Mutex::new(load_glass(&folder)),
             autostart: autostart::Autostart::new().ok(),
             autostart_choice: Mutex::new(autostart::Choice::load(&folder)),
+            started,
+            page_marked: std::sync::atomic::AtomicBool::new(false),
             folder,
             share,
             account,
@@ -1104,6 +1142,9 @@ pub fn run() {
             account_log_out,
             account_delete,
             account_audience,
+            account_rename,
+            account_detail,
+            speed_page_ready,
             people_list,
             people_nudge,
             people_open
@@ -1118,12 +1159,15 @@ pub fn run() {
             if !s.subjects_path().exists() {
                 let _ = s.save_subjects(&s.load_subjects());
             }
-            let _ = report::write_local(&s);
+            let writing = std::time::Instant::now();
+            let wrote = report::write_local(&s).is_ok();
+            speed::since(&state.folder, "report write", writing, wrote);
             // Start with Windows: mend an entry that points at a program that moved; and someone who
             // had it on before there was a question is counted as having answered it
             if let Some(a) = &state.autostart {
                 a.repair();
-                if a.is_enabled() {
+                // ...and so is someone the setup program already asked
+                if a.is_enabled() || autostart::asked_by_setup() {
                     remember_autostart_answer(&state);
                 }
             }
@@ -1138,6 +1182,7 @@ pub fn run() {
 
             let window = app.get_webview_window("notch").expect("notch window");
             place(&window, PILL);
+            speed::since(&state.folder, "start setup", state.started, true);
             window.show()?;
             watch_hover(window);
             // someone who is shown in the People list can be nudged: look every so often, tell the pill

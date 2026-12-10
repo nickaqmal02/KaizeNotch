@@ -7,3 +7,6 @@
 .env
 .DS_Store
 *.log
+# the speed notebook: logs copied in, its own checks, Jupyter leftovers
+/perf/logs/
+.ipynb_checkpoints/
