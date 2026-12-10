@@ -3,6 +3,7 @@
 // report, sharing and quit. The timer itself runs in the page (ui/app.js); Rust owns the files, the
 // report, sharing, the window and the tray.
 
+pub mod account;
 pub mod autostart;
 pub mod prayer;
 pub mod report;
@@ -37,6 +38,7 @@ const TRAY_ID: &str = "kaizenotch";
 pub struct App {
     folder: PathBuf,
     share: Option<Arc<Share>>,
+    account: Option<Arc<account::Account>>, // optional log in and the People list
     placement: Mutex<Placement>,
     glass: Mutex<bool>, // see-through background (tray menu > Transparent); kept in settings.json
     autostart: Option<autostart::Autostart>, // None when the system cannot say where the program is
@@ -490,11 +492,145 @@ async fn share_stop(handle: AppHandle) -> serde_json::Value {
 // The page tells what is running right now (or that nothing is); it goes to the shared page
 #[tauri::command]
 async fn share_now(handle: AppHandle, status: serde_json::Value) -> Result<(), String> {
-    let share = handle.state::<App>().share.clone();
-    match share {
-        // an error tells the page to say it again later
-        Some(share) if !share.now(status).await => Err("not delivered".into()),
-        _ => Ok(()),
+    let (share, account) = {
+        let app = handle.state::<App>();
+        (app.share.clone(), app.account.clone())
+    };
+    // the People list gets its own, smaller status (never the activity's name)
+    let listed = match &account {
+        Some(account) => account.now(&status).await,
+        None => true,
+    };
+    let shared = match share {
+        Some(share) => share.now(status).await,
+        None => true,
+    };
+    // an error tells the page to say it again later
+    if listed && shared {
+        Ok(())
+    } else {
+        Err("not delivered".into())
+    }
+}
+
+// MARK: account and People (optional)
+
+fn account_json(app: &App) -> serde_json::Value {
+    match &app.account {
+        Some(a) => a.view(),
+        None => serde_json::json!({"available": false, "signedIn": false, "show": false}),
+    }
+}
+
+fn the_account(handle: &AppHandle) -> Result<Arc<account::Account>, String> {
+    handle
+        .state::<App>()
+        .account
+        .clone()
+        .ok_or_else(|| "Accounts are not available.".to_string())
+}
+
+#[tauri::command]
+fn account_info(app: tauri::State<App>) -> serde_json::Value {
+    account_json(&app)
+}
+
+#[tauri::command]
+async fn account_sign_up(
+    handle: AppHandle,
+    username: String,
+    email: String,
+    password: String,
+) -> Result<(), String> {
+    let a = the_account(&handle)?;
+    a.sign_up(username.trim(), email.trim(), &password)
+        .await
+        .map_err(|p| p.text)
+}
+
+#[tauri::command]
+async fn account_confirm(handle: AppHandle, username: String, code: String) -> Result<(), String> {
+    let a = the_account(&handle)?;
+    a.confirm(username.trim(), &code).await.map_err(|p| p.text)
+}
+
+#[tauri::command]
+async fn account_resend(handle: AppHandle, username: String) -> Result<(), String> {
+    let a = the_account(&handle)?;
+    a.resend(username.trim()).await.map_err(|p| p.text)
+}
+
+// {"needsCode": true} when the email was never confirmed; otherwise the account as it now is
+#[tauri::command]
+async fn account_log_in(
+    handle: AppHandle,
+    name: String,
+    password: String,
+) -> Result<serde_json::Value, String> {
+    let a = the_account(&handle)?;
+    match a.log_in(&name, &password).await.map_err(|p| p.text)? {
+        account::LogIn::NeedsCode => Ok(serde_json::json!({"needsCode": true})),
+        account::LogIn::Done => Ok(a.view()),
+    }
+}
+
+#[tauri::command]
+async fn account_forgot(handle: AppHandle, name: String) -> Result<(), String> {
+    let a = the_account(&handle)?;
+    a.forgot(&name).await.map_err(|p| p.text)
+}
+
+#[tauri::command]
+async fn account_reset(
+    handle: AppHandle,
+    name: String,
+    code: String,
+    password: String,
+) -> Result<(), String> {
+    let a = the_account(&handle)?;
+    a.reset(&name, &code, &password).await.map_err(|p| p.text)
+}
+
+#[tauri::command]
+async fn account_log_out(handle: AppHandle) -> serde_json::Value {
+    if let Ok(a) = the_account(&handle) {
+        a.log_out().await;
+    }
+    account_json(&handle.state::<App>())
+}
+
+#[tauri::command]
+async fn account_delete(handle: AppHandle) -> Result<serde_json::Value, String> {
+    let a = the_account(&handle)?;
+    a.delete_account().await.map_err(|p| p.text)?;
+    Ok(a.view())
+}
+
+// "Show me": appear in the People list, or leave it
+#[tauri::command]
+async fn account_show(handle: AppHandle, on: bool) -> Result<serde_json::Value, String> {
+    let a = the_account(&handle)?;
+    a.set_show(on).await.map_err(|p| p.text)?;
+    Ok(a.view())
+}
+
+#[tauri::command]
+async fn people_list(handle: AppHandle) -> Result<serde_json::Value, String> {
+    let a = the_account(&handle)?;
+    a.people().await.map_err(|p| p.text)
+}
+
+// A tap on someone in the list: one of the fixed messages, by number
+#[tauri::command]
+async fn people_nudge(handle: AppHandle, to: String, kind: i64) -> Result<(), String> {
+    let a = the_account(&handle)?;
+    a.nudge(&to, kind).await.map_err(|p| p.text)
+}
+
+#[tauri::command]
+fn people_open(handle: AppHandle, app: tauri::State<App>) {
+    if let Some(a) = &app.account {
+        let _ = handle.opener().open_url(a.people_page(), None::<&str>);
     }
 }
 
@@ -875,6 +1011,9 @@ fn on_tray_menu(handle: &AppHandle, id: &str) {
 pub fn run() {
     let folder = store::default_folder();
     let share = share::api_url().map(|api| Arc::new(Share::new(api, folder.clone())));
+    let account = share::api_url()
+        .and_then(|api| account::Account::new(api, folder.clone()))
+        .map(Arc::new);
     tauri::Builder::default()
         // opened a second time: keep the one that is running and make its pill wave
         .plugin(tauri_plugin_single_instance::init(|handle, _, _| {
@@ -889,6 +1028,7 @@ pub fn run() {
             autostart_choice: Mutex::new(autostart::Choice::load(&folder)),
             folder,
             share,
+            account,
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Moved(pos) = event {
@@ -922,7 +1062,20 @@ pub fn run() {
             save_prayer,
             check_update,
             set_autostart,
-            dismiss_autostart_offer
+            dismiss_autostart_offer,
+            account_info,
+            account_sign_up,
+            account_confirm,
+            account_resend,
+            account_log_in,
+            account_forgot,
+            account_reset,
+            account_log_out,
+            account_delete,
+            account_show,
+            people_list,
+            people_nudge,
+            people_open
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -956,6 +1109,19 @@ pub fn run() {
             place(&window, PILL);
             window.show()?;
             watch_hover(window);
+            // someone who is shown in the People list can be nudged: look every so often, tell the pill
+            if let Some(account) = state.account.clone() {
+                let handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(20)).await;
+                        if let Some((from, kind)) = account.check_nudge().await {
+                            let _ = handle
+                                .emit("nudge", serde_json::json!({"from": from, "kind": kind}));
+                        }
+                    }
+                });
+            }
             // a share that was on when the app last quit: catch up with anything new
             if let Some(share) = state.share.clone().filter(|s| s.is_on()) {
                 data_changed(&handle);

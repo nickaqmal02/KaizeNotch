@@ -633,3 +633,48 @@ input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
 #notch.grab #pill, #notch.dragging #pill { cursor: grabbing; }
 #notch.grab #pill { cursor: grab; }
 @media (prefers-reduced-motion: reduce) { #pill .pgrip { transition: none; } #notch.grab #pill .pgrip { transform: none; } }
+
+/* ---- account and People ---- */
+.form input[type=password], .form input[type=email] { flex: 1; min-width: 0; background: rgba(0,0,0,.35); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 5px 8px; font-size: 12px; outline: none; transition: border-color .2s ease, box-shadow .2s ease; }
+.form input[type=password]:focus, .form input[type=email]:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(89, 166, 255, .22); }
+.form .note { color: var(--green); font-size: 11px; }
+.form button[disabled] { opacity: .55; pointer-events: none; }
+.phead { font-size: 11px; color: var(--muted); padding: 2px 2px 4px; }
+.phead b { color: var(--text); }
+.pempty { font-size: 12px; color: var(--muted); padding: 6px 2px; }
+.plist { display: grid; gap: 2px; max-height: 232px; overflow-y: auto; margin: 0 -4px; padding: 0 4px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; }
+.prow { display: grid; grid-template-columns: 26px minmax(0, auto) minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 4px 4px; border-radius: 9px; font-size: 12px; }
+.prow:hover { background: rgba(255,255,255,.05); }
+.pring { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
+  background: conic-gradient(var(--c, var(--muted)) calc(var(--p, 0) * 1%), rgba(255,255,255,.12) 0); }
+.pring i { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 10px; font-weight: 700; background: #17181c; color: var(--text); }
+.pname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pname em { font-style: normal; font-weight: 500; font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 4px; margin-left: 2px; }
+.pwhat { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pleft { font-variant-numeric: tabular-nums; font-weight: 600; }
+.prow.idle .pname { font-weight: 500; color: var(--muted); }
+.prow.running .pwhat { color: var(--c, var(--text)); }
+.foot .links svg { vertical-align: -2px; }
+
+/* the People tab (logged in): the list in place of the activities */
+.people { display: grid; gap: 8px; padding: 2px 2px 0; }
+.people.enter { animation: drop-in .36s var(--spring) backwards; transform-origin: 50% 0; }
+.pshow { font-size: 12px; background: var(--tile); border-radius: 12px; padding: 8px 10px; gap: 8px; }
+.pshow b { font-weight: 600; flex: none; }
+.pshow span { color: var(--muted); line-height: 1.35; }
+.people .problem { color: #ff8c85; font-size: 11px; }
+.plinks { display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--muted); padding: 0 2px; }
+.plinks b { color: var(--text); font-weight: 600; }
+.plinks button { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px 4px; font-size: 11px; }
+.plinks button:hover { color: var(--text); }
+.tab.ptab .swatch svg { width: 13px; height: 13px; }
+@media (prefers-reduced-motion: reduce) { .people.enter { animation: none; } }
+
+/* nudges: tap someone in the list, pick one of the fixed messages */
+.prow.can { cursor: pointer; }
+.prow.picked { background: rgba(89, 166, 255, .14); }
+.pnudge { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 4px 8px 38px; }
+.pnudge button { border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer; color: var(--text); background: rgba(89, 166, 255, .22); transition: transform .15s ease, background .15s ease; }
+.pnudge button:hover { background: rgba(89, 166, 255, .4); transform: scale(1.05); }
+.pnudge button:active { transform: scale(.92); }
+@media (prefers-reduced-motion: reduce) { .pnudge button { transition: none; } .pnudge button:hover, .pnudge button:active { transform: none; } }
