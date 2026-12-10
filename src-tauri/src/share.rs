@@ -225,13 +225,30 @@ impl Share {
         body: Vec<u8>,
         auth: Option<(&str, &str)>,
     ) -> Result<serde_json::Value, ShareError> {
-        match self
+        // the speed log gets each try's own time ("share report": never the link's id)
+        let what = format!("{method} share/{path}");
+        let started = std::time::Instant::now();
+        let first = self
             .call_once(method.clone(), path, body.clone(), auth)
-            .await
-        {
+            .await;
+        crate::speed::since(
+            &self.folder,
+            &what,
+            started,
+            !matches!(first, Err(ShareError::Network)),
+        );
+        match first {
             Err(ShareError::Network) | Err(ShareError::Server(502..=504)) => {
                 tokio::time::sleep(Duration::from_millis(1500)).await;
-                self.call_once(method, path, body, auth).await
+                let started = std::time::Instant::now();
+                let again = self.call_once(method, path, body, auth).await;
+                crate::speed::since(
+                    &self.folder,
+                    &what,
+                    started,
+                    !matches!(again, Err(ShareError::Network)),
+                );
+                again
             }
             other => other,
         }

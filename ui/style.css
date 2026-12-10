@@ -677,6 +677,12 @@ input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
 .pnudge button { border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer; color: var(--text); background: rgba(89, 166, 255, .22); transition: transform .15s ease, background .15s ease; }
 .pnudge button:hover { background: rgba(89, 166, 255, .4); transform: scale(1.05); }
 .pnudge button:active { transform: scale(.92); }
+.psound { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted); }
+.psound > span { display: inline-flex; align-items: center; gap: 4px; margin-right: 2px; }
+.psound svg { width: 11px; height: 11px; }
+.pnudge .psound button { padding: 2px 8px; font-size: 10.5px; font-weight: 500; color: var(--muted); background: var(--tile); }
+.pnudge .psound button:hover { background: var(--tile-hover); }
+.pnudge .psound button.on { color: var(--text); background: rgba(89, 166, 255, .22); box-shadow: inset 0 0 0 1px rgba(89, 166, 255, .6); }
 @media (prefers-reduced-motion: reduce) { .pnudge button { transition: none; } .pnudge button:hover, .pnudge button:active { transform: none; } }
 
 /* ---- held and dragged: lit from inside, and app.js bends it with the movement ---- */
@@ -694,6 +700,9 @@ input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
 .seg button.on { background: rgba(89, 166, 255, .32); color: var(--text); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14); }
 .seg button:focus-visible, .pallow button:focus-visible { outline: 2px solid rgba(89, 166, 255, .9); outline-offset: 1px; }
 .pdesc { color: var(--muted); line-height: 1.35; font-size: 11px; }
+.pdetail { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); cursor: pointer; }
+.pdetail b { font-weight: 600; color: var(--text, inherit); }
+.pdetail input { margin: 0; accent-color: #59a6ff; }
 .pallow { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; max-height: 84px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; }
 .pchip { display: inline-flex; align-items: center; gap: 2px; padding: 2px 3px 2px 9px; border-radius: 999px; background: rgba(89, 166, 255, .2); font-size: 11px; font-weight: 600; }
 .pchip button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; padding: 1px 5px; border-radius: 50%; }

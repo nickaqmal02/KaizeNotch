@@ -86,7 +86,11 @@ type the latitude and longitude) and the method used where you live.
 
 KaizeNotch can open by itself when you sign in to Windows. It never switches this on without asking:
 
-- The first time you open the panel it asks **Open KaizeNotch when Windows starts?** Choose **Yes** or
+- The setup program (`...-setup.exe`) asks at the end of a first install: **Open KaizeNotch every
+  time Windows starts?** Yes switches it on, No leaves it off. It does not ask again when you
+  install an update, and a silent install never switches it on.
+- If the setup did not ask (the `.msi`, Scoop or the portable zip), the app asks the first time you
+  open the panel: **Open KaizeNotch when Windows starts?** Choose **Yes** or
   **Not now**. It asks once; your answer is kept in `autostart.json`. If you had already ticked
   **Start at Login** in the tray menu of an earlier version, it does not ask.
 - The **power button** at the top right of the panel (next to ✕) opens the switch **Start with Windows**
@@ -98,8 +102,9 @@ KaizeNotch can open by itself when you sign in to Windows. It never switches thi
 - If you move the program (a portable folder) or Scoop removes an old version, KaizeNotch fixes the entry the next
   time you start it by hand. It never creates the entry when the switch is off.
 - Starting it by hand while it is already running does nothing but make the pill wave: only one copy runs.
-- Uninstalling: switch **Start with Windows** off first. The installer may leave the entry behind; if it does,
-  remove the `KaizeNotch` value in Task Manager → Startup apps (or Settings → Apps → Startup).
+- Uninstalling with the setup program's uninstaller removes the entry. With the `.msi`, switch
+  **Start with Windows** off first; if an entry is left behind, remove the `KaizeNotch` value in
+  Task Manager → Startup apps (or Settings → Apps → Startup).
 
 ## Your data
 
@@ -112,7 +117,23 @@ Everything stays on your computer, in plain files:
 
 `subjects.json` (activities), `categories.json` (your tabs), `study_sessions.csv` (one row per
 session), `report.html` (the report, rebuilt after every session), `window.json` (where you dragged the pill)
-`prayer.json` (your place and method for prayer times) and `autostart.json` (whether you were asked about starting with Windows).
+`prayer.json` (your place and method for prayer times), `autostart.json` (whether you were asked about starting with Windows)
+and `speed.jsonl` (the speed log, below).
+
+### Speed log
+
+To see whether the app is getting slower or faster, it writes how long things took to `speed.jsonl`:
+starting up, drawing the page, writing the report, and each call to the sign-in service and the
+KaizeNotch service. One line holds the step's name, the milliseconds, the app version and whether
+the service was reached, for example `{"t":1796885919,"v":"0.3.7","os":"windows","what":"PUT people/now","ms":212,"ok":true}`.
+No username, activity or address is in it, and the file is never sent anywhere. It stays under
+about half a megabyte (the older half is dropped). Set `KAIZENOTCH_SPEED=0` to switch it off.
+
+`perf/speed.ipynb` is a notebook that reads it: a table of every step (usual time, slow end, against
+a budget you can change), a chart per step over the days, a comparison of the newest version with the
+one before, and a check of the public service from your computer. To run it:
+`python -m pip install -r perf/requirements.txt`, then `jupyter lab perf/speed.ipynb`. To look at
+another computer's numbers, copy its `speed.jsonl` into `perf/logs/`.
 
 The only thing the app does on the internet without being asked is a check, at start and every six
 hours, of where GitHub's "latest release" points. Nothing about you is sent.
@@ -163,6 +184,9 @@ Environment variables for testing: `KAIZENOTCH_DATA` (another data folder), `KAI
 | Share | `src-tauri/src/share.rs` | Register, upload and stop, with the secret in the credential store |
 | App | `src-tauri/src/lib.rs` | Window placement, hover, tray menu, commands for the page |
 | Start with Windows | `src-tauri/src/autostart.rs` | The Run-key entry (quoted path, per user), repair at start, the one-time question |
+| Setup program | `src-tauri/windows/hooks.nsh` | The setup's own Start with Windows question, and cleaning up on uninstall |
+| Account | `src-tauri/src/account.rs` | Log in, who sees me, change username, the People list, nudges |
+| Speed log | `src-tauri/src/speed.rs`, `perf/speed.ipynb` | Times each step into `speed.jsonl`; the notebook reads it |
 
 Built with [Tauri 2](https://tauri.app): Rust underneath, the system web view for the interface.
 The report template (`src-tauri/assets/report_template.html`) is a copy of
@@ -193,15 +217,27 @@ works the same without one.
     you are not on the web page.
   - **Anyone:** everyone sees you, also on the public web page.
 
-  What they see is your username, whether you are focusing, the category and the time left: never
-  the activity's name. Switching to Private removes you from the list; your selected names are kept
-  for next time.
+  What they see is your username, whether you are focusing, the category and the time left.
+  The activity's name is not shown unless you tick **Also show the activity's name** under Who sees
+  me: then the list says, for example, "Personal · Eat" (the name only, never the choice you picked
+  inside it; at most 40 characters). It is off until you tick it, and it is remembered on this
+  computer. Switching to Private removes you from the list; your selected names are kept for next time.
 - **Nudge**: click someone in the list and pick one of four short messages ("Study, study!", "Focus
   with me?", "You can do it!", "Take a break"). It shows on their pill for a few seconds with your
   username, with the system's notification sound. You must be shown (Selected or Anyone), and you
   can only nudge someone who is shown to you. There is no free text.
+  Under the messages you pick the **Sound** it arrives with: Default (the system's notification
+  sound), Ding, Chimes, Notify, Tada or Chord. Clicking one plays it, and it is remembered for your
+  next nudges. They are sounds that come with Windows; only the number of the sound is sent. Someone
+  on an older version hears the default sound.
 - **Account** on the People tab has **Log out** (it takes you off the list and makes this computer
   forget the account) and **Delete…** (removes the account for good).
+- **Change your username** in the same place: type the new one and press **Change**. It is what
+  other people see from then on. You still log in with your email or your first username (the
+  sign-in service cannot rename an account, so the first name stays yours and nobody else can take
+  it). A name that an account or another person uses is refused. You can change it once a minute,
+  and a name you give up is kept for you for 30 days. People who had added your old name to their
+  Selected list need to add the new one.
 
 The password is never stored. The log in is kept in Windows Credential Manager; `account.json` in the
 data folder holds only the username.

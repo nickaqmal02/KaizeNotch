@@ -39,8 +39,9 @@ jobs:
         run: cargo test
         working-directory: src-tauri
 
+  # Runs beside the tests, not after them: when GitHub has no macOS runner free, the macOS test job
+  # is cancelled unstarted, and the installers would then never be built.
   windows-installer:
-    needs: test
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
