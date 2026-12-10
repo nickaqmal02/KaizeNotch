@@ -36,7 +36,7 @@ It needs Windows 10 or 11. The installer fetches Microsoft's WebView2 runtime if
 | Do this | What happens |
 |---|---|
 | Hover the pill | It grows into the panel, like the MacBook notch |
-| Hold the pill and move the mouse | Drag it anywhere; it stays there next time. Dropped near the top edge it docks there and hangs from the edge; elsewhere it floats. The ⠿ grip at the top left of the panel does the same, and a double-click on the grip puts it back at the top centre |
+| Hold the ⠿ grip at the left end of the pill and move the mouse | Drag it anywhere without opening the panel; it stays there next time. Dropped near the top edge it docks there and hangs from the edge; elsewhere it floats. Resting the mouse on the grip never opens the panel; anywhere else on the pill opens it after a moment. The ⠿ grip at the top left of the open panel does the same. Double-click either grip to put it back at the top centre |
 | Tap a tile | A pomodoro starts, and the pill widens to show the activity in one oval and the clock in another (orange near the end, red in the last minute, blue on a break). Activities with choices ask first (Pray → Asar) |
 | ✓ on a tile | "I already did it": logs the habit without running the timer |
 | Pencil on a tile | Change the name, length, break, tab, choices, or habit / time only |
@@ -59,7 +59,8 @@ The four built-in tabs are Academic, Health, Soul and Personal. Academic activit
 **Report** at the bottom of the panel opens your report in the browser: Habits, Summary, Activities and
 Sessions. At the top right of the page you can choose how it looks; your browser remembers the choice.
 
-- **Style**: **Kaizen** (glass cards and colour) or **Notion** (a clean page with a cover, like a Notion workspace).
+- **Style**: **Kaizen** (glass cards and colour), **Notion** (a clean page with a cover, like a Notion workspace)
+  or **Pencil** (hand-drawn on dotted paper; a chalkboard in the dark).
 - **Theme**: Auto (follows your device), Light or Dark.
 - **New quote** on the Habits tab fetches another quote from a free quotes service
   (`api.quotable.kurokeita.dev`). Nothing is asked until you press it; with no internet it picks from a
