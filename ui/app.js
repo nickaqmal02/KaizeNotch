@@ -1332,33 +1332,47 @@ function jellyMoved(p) {
 // Where the shape wants to be for this speed: [lean (deg), turn (deg), width, height]
 function jellyTarget(vx, vy, held, open) {
   if (!held) return [0, 0, 1, 1];
-  const amount = open ? 0.2 : 1;            // the open panel is big: it only hints at it
-  const base = open ? 0.975 : 0.92;         // pinched while held (this is the room the stretch uses)
-  const speed = Math.hypot(vx, vy), along = Math.min(speed / 1600, 1);
+  const amount = open ? 0.4 : 1;            // the open panel is big: it does less of it
+  const base = open ? 0.955 : 0.84;         // squeezed while held (this is the room the stretch uses)
+  const speed = Math.hypot(vx, vy), along = Math.min(speed / 700, 1);   // an ordinary drag already shows all of it
   const h = speed > 1 ? Math.abs(vx) / speed : 0, v = speed > 1 ? Math.abs(vy) / speed : 0;
   const clamp = (n, lim) => Math.max(-lim, Math.min(lim, n));
-  return [clamp(-vx / 80, 13) * amount, clamp(vx / 1500, 0.8) * amount,
-    base * (1 + (0.08 * h - 0.05 * v) * along * amount), base * (1 + (0.10 * v - 0.07 * h) * along * amount)];
+  return [clamp(-vx / 28, 24) * amount, clamp(vx / 900, 1) * amount,
+    base * (1 + (0.19 * h - 0.16 * v) * along * amount), base * (1 + (0.24 * v - 0.22 * h) * along * amount)];
 }
 function jellyStep(now) {
   const dt = Math.min(0.032, (now - jelly.last) / 1000);
   jelly.last = now;
   if (now - jelly.t > 70) { jelly.vx *= 0.8; jelly.vy *= 0.8; }     // the hand stopped: the lean eases off
   const [skew, rot, sx, sy] = jellyTarget(jelly.vx, jelly.vy, jelly.held, ui.open);
-  // springs with little damping: they overshoot and wobble before they settle
+  // let go: one kick, so it lands with a squash before it settles
+  if (!jelly.held && jelly.wasHeld) { jelly.sxV += 1.6; jelly.syV -= 2.2; }
+  jelly.wasHeld = jelly.held;
+  // springs with little damping: they overshoot and wobble for a while before they settle
   const spring = (pos, vel, to, k, d) => { const a = (to - jelly[pos]) * k - jelly[vel] * d; jelly[vel] += a * dt; jelly[pos] += jelly[vel] * dt; };
-  spring("skew", "skewV", skew, 210, 11); spring("rot", "rotV", rot, 210, 11);
-  spring("sx", "sxV", sx, 260, 13); spring("sy", "syV", sy, 260, 13);
-  const body = $("#body");
+  spring("skew", "skewV", skew, 170, 7.5); spring("rot", "rotV", rot, 170, 7.5);
+  spring("sx", "sxV", sx, 230, 9); spring("sy", "syV", sy, 230, 9);
+  const body = $("#body"), pill = $("#pill");
   const still = !jelly.held && Math.abs(jelly.skew) < 0.05 && Math.abs(jelly.skewV) < 0.5 && Math.abs(jelly.sx - 1) < 0.002 && Math.abs(jelly.sxV) < 0.02
     && Math.abs(jelly.sy - 1) < 0.002 && Math.abs(jelly.syV) < 0.02;
   if (still || calm.matches) {
-    body.style.transform = "";
-    Object.assign(jelly, { raf: 0, skew: 0, skewV: 0, rot: 0, rotV: 0, sx: 1, sxV: 0, sy: 1, syV: 0 });
+    body.style.transform = ""; body.style.boxShadow = ""; pill.style.translate = "";
+    Object.assign(jelly, { raf: 0, skew: 0, skewV: 0, rot: 0, rotV: 0, sx: 1, sxV: 0, sy: 1, syV: 0, wasHeld: false });
     return;
   }
-  // never wider than the window; a little taller is fine (there is room below)
-  body.style.transform = `skewX(${jelly.skew.toFixed(2)}deg) rotate(${jelly.rot.toFixed(2)}deg) scale(${Math.min(jelly.sx, 1).toFixed(4)}, ${Math.min(jelly.sy, 1.06).toFixed(4)})`;
+  // Never wider than the window (a lean pushes the corners out sideways, so that is taken off the
+  // width); a little taller is fine (there is room below).
+  const w = body.offsetWidth || 220, hgt = body.offsetHeight || 40, tall = Math.min(jelly.sy, 1.06);
+  const reach = hgt * tall * Math.tan(Math.abs(jelly.skew) * Math.PI / 180) / w;
+  const wide = Math.max(0.5, Math.min(jelly.sx, 1 - reach));
+  body.style.transform = `skewX(${jelly.skew.toFixed(2)}deg) rotate(${jelly.rot.toFixed(2)}deg) scale(${wide.toFixed(4)}, ${tall.toFixed(4)})`;
+  // a trail of light behind it, and what is written on it slides back a little, as if it had weight
+  const lim = (n, m) => Math.max(-m, Math.min(m, n));
+  const tx = lim(-jelly.vx / 60, 12), ty = lim(-jelly.vy / 90, 5), glow = Math.min(Math.hypot(jelly.vx, jelly.vy) / 700, 1);
+  body.style.boxShadow = jelly.held
+    ? `inset 0 0 0 1px rgba(255,255,255,.26), inset ${(tx * 1.6).toFixed(1)}px ${(ty * 1.6).toFixed(1)}px 22px rgba(120,175,255,${(0.28 + 0.4 * glow).toFixed(2)}), ${tx.toFixed(1)}px ${ty.toFixed(1)}px ${(6 + 10 * glow).toFixed(1)}px rgba(110,170,255,${(0.55 * glow).toFixed(2)})`
+    : "";
+  pill.style.translate = ui.open ? "" : `${lim(-jelly.vx / 110, 9).toFixed(1)}px 0`;
   jelly.raf = requestAnimationFrame(jellyStep);
 }
 setInterval(() => {
