@@ -223,8 +223,63 @@ pub struct Account {
     inner: Mutex<Inner>,
 }
 
-fn keyring_entry(username: &str) -> Option<keyring::Entry> {
-    keyring::Entry::new(KEYRING_SERVICE, username).ok()
+// The long-lived key is longer than Windows Credential Manager takes in one item (2,560 bytes, and
+// text is stored at two bytes a character: 1,280 characters). So it is kept in pieces, each well under
+// that: "<username>", "<username>.1", "<username>.2"...
+pub const KEY_PIECE_CHARS: usize = 1000;
+const KEY_PIECES_MAX: usize = 8;
+
+pub fn key_pieces(token: &str) -> Vec<String> {
+    let chars: Vec<char> = token.chars().collect();
+    chars
+        .chunks(KEY_PIECE_CHARS)
+        .map(|c| c.iter().collect())
+        .collect()
+}
+
+fn piece_name(username: &str, index: usize) -> String {
+    if index == 0 {
+        username.to_string()
+    } else {
+        format!("{username}.{index}") // a username has no '.', so this is never another account
+    }
+}
+
+pub fn save_key(service: &str, username: &str, token: &str) -> bool {
+    delete_key(service, username);
+    let pieces = key_pieces(token);
+    if pieces.is_empty() || pieces.len() > KEY_PIECES_MAX {
+        return false;
+    }
+    let ok = pieces.iter().enumerate().all(|(i, piece)| {
+        keyring::Entry::new(service, &piece_name(username, i))
+            .and_then(|e| e.set_password(piece))
+            .is_ok()
+    });
+    if !ok {
+        delete_key(service, username); // never leave half a key behind
+    }
+    ok
+}
+
+pub fn read_key(service: &str, username: &str) -> Option<String> {
+    let mut token = String::new();
+    for i in 0..KEY_PIECES_MAX {
+        match keyring::Entry::new(service, &piece_name(username, i)).and_then(|e| e.get_password())
+        {
+            Ok(piece) => token.push_str(&piece),
+            Err(_) => break,
+        }
+    }
+    (!token.is_empty()).then_some(token)
+}
+
+pub fn delete_key(service: &str, username: &str) {
+    for i in 0..KEY_PIECES_MAX {
+        if let Ok(e) = keyring::Entry::new(service, &piece_name(username, i)) {
+            let _ = e.delete_credential();
+        }
+    }
 }
 
 enum ApiError {
@@ -248,11 +303,7 @@ impl Account {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .filter(|s: &Saved| valid_username(&s.username))
-            .filter(|s: &Saved| {
-                keyring_entry(&s.username)
-                    .and_then(|e| e.get_password().ok())
-                    .is_some()
-            });
+            .filter(|s: &Saved| read_key(KEYRING_SERVICE, &s.username).is_some());
         Some(Account {
             signin,
             api,
@@ -315,9 +366,7 @@ impl Account {
             i.saved.take()
         };
         if let Some(s) = old {
-            if let Some(e) = keyring_entry(&s.username) {
-                let _ = e.delete_credential();
-            }
+            delete_key(KEYRING_SERVICE, &s.username);
         }
         self.persist();
     }
@@ -448,14 +497,11 @@ impl Account {
             return Err(Problem::new("", ""));
         };
         self.forget();
-        keyring_entry(username)
-            .ok_or_else(|| {
-                Problem::plain("Could not save the log in in the system credential store.")
-            })?
-            .set_password(refresh)
-            .map_err(|_| {
-                Problem::plain("Could not save the log in in the system credential store.")
-            })?;
+        if !save_key(KEYRING_SERVICE, username, refresh) {
+            return Err(Problem::plain(
+                "Could not save the log in in the system credential store.",
+            ));
+        }
         {
             let mut i = self.inner.lock().unwrap();
             i.saved = Some(Saved {
@@ -481,7 +527,7 @@ impl Account {
             }
             i.saved.as_ref()?.username.clone()
         };
-        let refresh = keyring_entry(&username)?.get_password().ok()?;
+        let refresh = read_key(KEYRING_SERVICE, &username)?;
         match self
             .signin(
                 "InitiateAuth",
@@ -515,7 +561,7 @@ impl Account {
             .saved
             .as_ref()
             .map(|s| s.username.clone());
-        if let Some(refresh) = username.and_then(|u| keyring_entry(&u)?.get_password().ok()) {
+        if let Some(refresh) = username.and_then(|u| read_key(KEYRING_SERVICE, &u)) {
             let _ = self
                 .signin(
                     "RevokeToken",
@@ -782,6 +828,41 @@ fn expiry(auth: &Value) -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_key_is_cut_into_pieces_windows_can_hold() {
+        // Windows Credential Manager: 2,560 bytes an item, two bytes a character
+        let token: String = "abcdefghij".repeat(430); // 4,300 characters, longer than a real key
+        let pieces = key_pieces(&token);
+        assert_eq!(pieces.len(), 5);
+        assert!(pieces.iter().all(|p| p.encode_utf16().count() * 2 <= 2560));
+        assert_eq!(pieces.concat(), token);
+        assert_eq!(key_pieces("short"), vec!["short".to_string()]);
+        assert_eq!(piece_name("Aqmal", 0), "Aqmal"); // the first piece keeps the plain name
+        assert_eq!(piece_name("Aqmal", 2), "Aqmal.2");
+    }
+
+    // The real credential store of the machine the test runs on (Windows Credential Manager on the
+    // Windows build machine, the Keychain on a Mac): a key as long as a real one goes in and comes out.
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn a_long_key_survives_the_real_credential_store() {
+        let (service, user) = ("KaizeNotch.account.test", "test_user_long_key");
+        let token: String = "0123456789abcdefABCDEF-_".repeat(125); // 3,000 characters
+        if !save_key(service, user, &token) {
+            // a build machine with no credential store at all: nothing to prove here
+            if cfg!(windows) {
+                panic!("Windows must be able to store a long key");
+            }
+            return;
+        }
+        assert_eq!(read_key(service, user).as_deref(), Some(token.as_str()));
+        // a shorter key written over a longer one leaves no old pieces behind
+        assert!(save_key(service, user, "short-key"));
+        assert_eq!(read_key(service, user).as_deref(), Some("short-key"));
+        delete_key(service, user);
+        assert_eq!(read_key(service, user), None);
+    }
 
     #[test]
     fn usernames_are_plain() {
