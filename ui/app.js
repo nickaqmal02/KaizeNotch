@@ -357,6 +357,8 @@ function urgencyClass() {
 // and its name), the clock in an oval on the right. Calm white, orange near the end, red and beating
 // in the last minute; orange while paused; blue on a break. A finished session says so the same way.
 let lastPillKind = "";
+// The grip at the pill's left end: hold it to move the pill without opening the panel
+const PILL_GRIP = `<span class="pgrip" data-drag title="Drag to move · double-click to put it back at the top centre">⠿</span>`;
 function renderPill() {
   const pill = $("#pill");
   const oval = (cls, inner, tint) => `<span class="oval ${cls}"${tint ? ` style="--t:${tint}"` : ""}>${inner}</span>`;
@@ -402,7 +404,7 @@ function renderPill() {
   // rebuild only when what it shows changed, so its motion is never restarted by an ordinary redraw
   const key = kind + "|" + (kind === "idle" ? timeLabel(todayTotal()) + (update || "") : "");
   if (key !== lastPillKind) {
-    pill.innerHTML = html;
+    pill.innerHTML = PILL_GRIP + html;
     if (lastPillKind) pill.classList.add("swap");      // the ovals pop in when the pill changes what it says
     setTimeout(() => pill.classList.remove("swap"), 600);
     lastPillKind = key;
@@ -800,16 +802,32 @@ function focusFirstInput() {
 let dragging = false;   // the system is moving the window: do not open, close or resize it meanwhile
 let openTimer = null;
 let hovering = false;
+let overGrip = false;   // the mouse is on the pill's grip (its left end): the panel stays shut, so the pill can be dragged
 
-function setHover(inside) {
+// Is this point (page pixels) on the grip of the closed pill? A little wider than the dots, for an easy aim.
+const GRIP_ZONE = 26;
+function gripAt(x, y) {
+  if (ui.open) return false;
+  const r = $("#pill").getBoundingClientRect();
+  return x >= r.left - 6 && x <= r.left + GRIP_ZONE && y >= r.top - 4 && y <= r.bottom + 6;
+}
+
+// inside: the mouse is over the window. x, y: where (page pixels), when known. again: act even if nothing changed.
+function setHover(inside, x, y, again) {
+  const was = hovering, wasGrip = overGrip;
   hovering = inside;
+  if (!inside) overGrip = false;
+  else if (x !== undefined) overGrip = gripAt(x, y);
+  $("#notch").classList.toggle("grab", overGrip && !ui.open);
   if (dragging) return;
+  // the same news again (the mouse moved inside, or the once-a-second repeat): leave the timers alone
+  if (inside && was && wasGrip === overGrip && !again) return;
   clearTimeout(collapseTimer);
   clearTimeout(openTimer);
   $("#notch").classList.toggle("peek", inside && !ui.open);   // it leans toward the mouse first
   if (inside) {
-    // a short wait before opening, so the pill can be grabbed and dragged
-    if (!ui.open) openTimer = setTimeout(() => { if (!dragging && hovering && !ui.open) { openPanel(); } }, 220);
+    // on the grip the panel never opens. Elsewhere: a short wait first, so the pill can still be grabbed anywhere
+    if (!ui.open && !overGrip) openTimer = setTimeout(() => { if (!dragging && hovering && !overGrip && !ui.open) { openPanel(); } }, 220);
     return;
   }
   // keep it open while typing or picking a choice, even if the mouse wanders off
@@ -858,9 +876,14 @@ function closePanel() {
     invoke("set_expanded", { expanded: false, wide: pillWide });
   }, 430);
 }
-listen("hover", (e) => setHover(e.payload));
-document.addEventListener("mouseenter", () => setHover(true));
+// Rust says where the mouse is in screen pixels from the window's corner; the page thinks in its own pixels
+listen("hover", (e) => { const p = e.payload;
+  if (p && typeof p === "object") setHover(!!p.inside, p.x / (window.devicePixelRatio || 1), p.y / (window.devicePixelRatio || 1));
+  else setHover(!!p); });
+document.addEventListener("mouseenter", (ev) => setHover(true, ev.clientX, ev.clientY));
 document.documentElement.addEventListener("mouseleave", () => setHover(false));
+// when the page does see the mouse itself, it knows at once when it goes onto or off the grip
+document.addEventListener("mousemove", (ev) => { if (!dragging && !ui.open) setHover(true, ev.clientX, ev.clientY); });
 
 // ---------- clicks and keys ----------
 document.addEventListener("click", async (ev) => {
@@ -1027,7 +1050,8 @@ document.addEventListener("pointermove", (ev) => {
   tile.style.setProperty("--my", ev.clientY - r.top + "px");
 });
 
-// Dragging: hold the pill, or the grip at the top left of the panel, and move the mouse
+// Dragging: hold the pill (its grip at the left end never opens the panel), or the grip at the top left
+// of the panel, and move the mouse
 document.addEventListener("mousedown", (ev) => {
   if (ev.button !== 0) return;
   if (ev.target.closest("[data-drag]") || ev.target.closest("#pill")) {
@@ -1046,7 +1070,7 @@ function dragDone() {
   dragging = false;
   $("#notch").classList.remove("dragging");
   invoke("drag_done");                    // near the top edge it docks
-  setHover(hovering);
+  setHover(hovering, undefined, undefined, true);
 }
 function dragEnded(ev) {
   if (!dragging || ev.buttons !== 0) return;

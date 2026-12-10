@@ -703,10 +703,13 @@ fn reset_position(window: WebviewWindow, app: tauri::State<App>) {
 }
 
 // The page cannot always see the mouse while the window is not focused, so Rust watches the cursor
-// and tells it when it enters or leaves the window
+// and tells it when it enters or leaves the window, and where in the window it is (in screen pixels
+// from the window's top left corner): the page needs that to know the mouse is on the pill's grip,
+// where it must not open the panel, so the pill can be dragged while it is closed.
 fn watch_hover(window: WebviewWindow) {
     std::thread::spawn(move || {
         let mut inside = false;
+        let mut last = (f64::NAN, f64::NAN);
         let mut polls = 0u32;
         loop {
             std::thread::sleep(Duration::from_millis(80));
@@ -718,15 +721,18 @@ fn watch_hover(window: WebviewWindow) {
             ) else {
                 continue;
             };
-            let now = c.x >= p.x as f64
-                && c.x < (p.x + s.width as i32) as f64
-                && c.y >= p.y as f64
-                && c.y < (p.y + s.height as i32) as f64;
-            // on a change, and about once a second anyway: one lost message cannot leave the page
-            // believing the mouse is still there
-            if now != inside || polls % 12 == 0 {
+            let at = (c.x - p.x as f64, c.y - p.y as f64);
+            let now = at.0 >= 0.0 && at.0 < s.width as f64 && at.1 >= 0.0 && at.1 < s.height as f64;
+            // on a change, while the mouse moves inside, and about once a second anyway: one lost
+            // message cannot leave the page believing the mouse is still there
+            if now != inside || (now && at != last) || polls % 12 == 0 {
                 inside = now;
-                let _ = window.emit_to(window.label(), "hover", inside);
+                last = at;
+                let _ = window.emit_to(
+                    window.label(),
+                    "hover",
+                    serde_json::json!({ "inside": inside, "x": at.0, "y": at.1 }),
+                );
             }
         }
     });
