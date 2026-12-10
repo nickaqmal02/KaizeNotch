@@ -630,11 +630,17 @@ async fn account_delete(handle: AppHandle) -> Result<serde_json::Value, String> 
     Ok(a.view())
 }
 
-// "Show me": appear in the People list, or leave it
+// Who sees me in the People list: "private" (nobody), "selected" (the usernames in `allow`) or "anyone"
 #[tauri::command]
-async fn account_show(handle: AppHandle, on: bool) -> Result<serde_json::Value, String> {
+async fn account_audience(
+    handle: AppHandle,
+    audience: String,
+    allow: Vec<String>,
+) -> Result<serde_json::Value, String> {
     let a = the_account(&handle)?;
-    a.set_show(on).await.map_err(|p| p.text)?;
+    a.set_audience(&audience, &allow)
+        .await
+        .map_err(|p| p.text)?;
     Ok(a.view())
 }
 
@@ -1097,7 +1103,7 @@ pub fn run() {
             account_reset,
             account_log_out,
             account_delete,
-            account_show,
+            account_audience,
             people_list,
             people_nudge,
             people_open
