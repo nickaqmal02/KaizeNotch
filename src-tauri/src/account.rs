@@ -1,0 +1,932 @@
+// Accounts and the People list. Both are optional: KaizeNotch works exactly the same without them.
+//
+// An account is a username, an email and a password, kept by the sign-in service (AWS Cognito, the same
+// one the Mac app uses): this program talks to it directly and never stores the password. After a log
+// in it keeps one long-lived key (the refresh token) in the system's credential store (Windows
+// Credential Manager, macOS Keychain) and the username in account.json next to the data.
+//
+// People: someone who is logged in can switch "Show me" on. Then other people see their username and
+// what they are doing now: the state, the category and the time left. Never the activity's own name.
+// Switching it off removes them from the list.
+
+use crate::share::allowed_api;
+use crate::store::write_atomic;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub const KEYRING_SERVICE: &str = "KaizeNotch.account";
+// The sign-in service and this app's public id there (not a secret: it only says "this is KaizeNotch")
+pub const DEFAULT_SIGNIN: &str = "https://cognito-idp.ap-southeast-1.amazonaws.com/";
+pub const CLIENT_ID: &str = "jmth9r8qvohj89tspt3m5igm4";
+// The public list (kept for a few seconds by the site, so many readers cost little) and its web page
+pub const DEFAULT_SITE: &str = "https://d1d0bflw5rdpts.cloudfront.net";
+
+pub const USERNAME_MIN: usize = 3;
+pub const USERNAME_MAX: usize = 20;
+pub const PASSWORD_MIN: usize = 8;
+// A nudge is one of this many fixed messages (the page holds the words); never free text
+pub const NUDGE_KINDS: i64 = 4;
+// A nudge older than this when it is first seen is not announced (the computer was off)
+pub const NUDGE_FRESH_SECS: i64 = 600;
+
+// KAIZENOTCH_SIGNIN and KAIZENOTCH_SITE override the addresses (testing); https only, or a local server
+fn address(var: &str, default: &str) -> Option<String> {
+    let url = std::env::var(var).unwrap_or_else(|_| default.to_string());
+    allowed_api(&url).then(|| url.trim_end_matches('/').to_string())
+}
+
+pub fn valid_username(name: &str) -> bool {
+    (USERNAME_MIN..=USERNAME_MAX).contains(&name.chars().count())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+// Looks enough like an email to be worth sending; the service checks it for real with a code
+pub fn plausible_email(email: &str) -> bool {
+    let Some((name, host)) = email.split_once('@') else {
+        return false;
+    };
+    !name.is_empty()
+        && host.contains('.')
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && email.len() <= 254
+        && !email.chars().any(|c| c.is_whitespace())
+        && email.matches('@').count() == 1
+}
+
+// The service's rule: 8 or more, with a small letter and a digit
+pub fn password_problem(password: &str) -> Option<&'static str> {
+    if password.chars().count() < PASSWORD_MIN {
+        return Some("The password needs at least 8 characters.");
+    }
+    if !password.chars().any(|c| c.is_ascii_lowercase()) {
+        return Some("The password needs a small letter.");
+    }
+    if !password.chars().any(|c| c.is_ascii_digit()) {
+        return Some("The password needs a digit.");
+    }
+    None
+}
+
+// What other people may see of what is running: the state, the category and the times. The page's
+// status also carries the activity's name and choice (for the owner's own shared report): dropped here.
+pub fn people_status(status: &Value) -> Value {
+    let state = status["state"].as_str().unwrap_or("idle");
+    if !matches!(state, "running" | "paused" | "break") {
+        return json!({"state": "idle"});
+    }
+    let mut out = json!({"state": state});
+    for key in ["remaining", "planned"] {
+        if let Some(n) = status[key].as_f64() {
+            out[key] = json!(n.max(0.0).round() as i64);
+        }
+    }
+    if state != "break" {
+        for key in ["category", "color"] {
+            if let Some(t) = status[key].as_str().filter(|t| !t.is_empty()) {
+                out[key] = json!(t.chars().take(24).collect::<String>());
+            }
+        }
+    }
+    out
+}
+
+// The nudge on this person's own row that has not been announced yet: (from, kind, sent at).
+// `list` is the public list as the server gives it; `seen` is when the last announced one was sent.
+pub fn new_nudge(list: &Value, me: &str, seen: i64) -> Option<(String, i64, i64)> {
+    let now = list["now"].as_i64()?;
+    let row = list["people"].as_array()?.iter().find(|p| {
+        p["username"]
+            .as_str()
+            .is_some_and(|u| u.eq_ignore_ascii_case(me))
+    })?;
+    let n = &row["nudge"];
+    let (from, at, kind) = (
+        n["from"].as_str()?,
+        n["at"].as_i64()?,
+        n["kind"].as_i64().unwrap_or(0),
+    );
+    (at > seen
+        && now - at < NUDGE_FRESH_SECS
+        && valid_username(from)
+        && (0..NUDGE_KINDS).contains(&kind))
+    .then(|| (from.to_string(), kind, at))
+}
+
+// Is `new` what the list already shows, `age` seconds after `said` was delivered? A running timer
+// counts down on the list by itself, so only a real change (another state or category, or a clock
+// that moved by more than a few seconds) is worth sending.
+pub fn says_the_same(said: &Value, age: f64, new: &Value) -> bool {
+    if said["state"] != new["state"]
+        || said["category"] != new["category"]
+        || said["color"] != new["color"]
+    {
+        return false;
+    }
+    let (before, now) = (
+        said["remaining"].as_f64().unwrap_or(0.0),
+        new["remaining"].as_f64().unwrap_or(0.0),
+    );
+    match new["state"].as_str() {
+        Some("running") | Some("break") => ((before - age) - now).abs() <= 5.0,
+        Some("paused") => (before - now).abs() <= 1.0,
+        _ => true,
+    }
+}
+
+// What the sign-in service said, in words for the person
+pub fn friendly(kind: &str, message: &str) -> String {
+    match kind {
+        "UsernameExistsException" => "That username is taken. Try another.".into(),
+        "AliasExistsException" => "That email already has an account. Log in instead.".into(),
+        "InvalidPasswordException" => {
+            "The password needs at least 8 characters, with a small letter and a digit.".into()
+        }
+        "UserLambdaValidationException" => "Usernames are 3 to 20 letters, digits or _.".into(),
+        "CodeMismatchException" => "That code is not right. Check the email and try again.".into(),
+        "ExpiredCodeException" => "That code has expired. Ask for a new one.".into(),
+        "NotAuthorizedException" | "UserNotFoundException" => "Wrong username or password.".into(),
+        "UserNotConfirmedException" => "This account's email is not confirmed yet.".into(),
+        "LimitExceededException"
+        | "TooManyRequestsException"
+        | "TooManyFailedAttemptsException" => {
+            "Too many tries. Wait a few minutes and try again.".into()
+        }
+        "CodeDeliveryFailureException" => "The code could not be sent to that email.".into(),
+        "InvalidParameterException" if message.to_lowercase().contains("email") => {
+            "That email does not look right.".into()
+        }
+        "PasswordResetRequiredException" => {
+            "Reset your password to log in (Forgot password).".into()
+        }
+        "network" => {
+            "Could not reach the sign-in service. Check your internet and try again.".into()
+        }
+        _ => "The sign-in service had a problem. Try again in a moment.".into(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Problem {
+    pub kind: String,
+    pub text: String,
+}
+
+impl Problem {
+    fn new(kind: &str, message: &str) -> Problem {
+        Problem {
+            kind: kind.into(),
+            text: friendly(kind, message),
+        }
+    }
+    fn plain(text: &str) -> Problem {
+        Problem {
+            kind: "local".into(),
+            text: text.into(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum LogIn {
+    Done,
+    NeedsCode, // the email was never confirmed: the code step comes first
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+struct Saved {
+    username: String,
+    #[serde(default)]
+    show: bool,
+    // when the newest nudge that was already announced was sent (the server's clock, seconds)
+    #[serde(default)]
+    nudge_seen: i64,
+}
+
+struct Inner {
+    saved: Option<Saved>,
+    access: Option<(String, Instant)>, // the short-lived key and when to stop using it
+    now_latest: Option<Value>,
+    now_busy: bool,
+    now_said: Option<(Value, Instant)>, // the last status that was delivered, and when
+}
+
+pub struct Account {
+    signin: String,
+    api: String,
+    site: String,
+    folder: PathBuf,
+    client: reqwest::Client,
+    inner: Mutex<Inner>,
+}
+
+fn keyring_entry(username: &str) -> Option<keyring::Entry> {
+    keyring::Entry::new(KEYRING_SERVICE, username).ok()
+}
+
+enum ApiError {
+    SignedOut,
+    NotShown,
+    Gone,
+    TooSoon,
+    Other,
+}
+
+impl Account {
+    // None when an address is not allowed (a bad override)
+    pub fn new(api: String, folder: PathBuf) -> Option<Account> {
+        let signin = address("KAIZENOTCH_SIGNIN", DEFAULT_SIGNIN)?;
+        let site = address("KAIZENOTCH_SITE", DEFAULT_SITE)?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_default();
+        let saved: Option<Saved> = std::fs::read_to_string(folder.join("account.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .filter(|s: &Saved| valid_username(&s.username))
+            .filter(|s: &Saved| {
+                keyring_entry(&s.username)
+                    .and_then(|e| e.get_password().ok())
+                    .is_some()
+            });
+        Some(Account {
+            signin,
+            api,
+            site,
+            folder,
+            client,
+            inner: Mutex::new(Inner {
+                saved,
+                access: None,
+                now_latest: None,
+                now_busy: false,
+                now_said: None,
+            }),
+        })
+    }
+
+    pub fn people_page(&self) -> String {
+        format!("{}/people", self.site)
+    }
+
+    pub fn view(&self) -> Value {
+        let i = self.inner.lock().unwrap();
+        match &i.saved {
+            Some(s) => {
+                json!({"available": true, "signedIn": true, "username": s.username, "show": s.show})
+            }
+            None => json!({"available": true, "signedIn": false, "show": false}),
+        }
+    }
+
+    fn shown(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .saved
+            .as_ref()
+            .is_some_and(|s| s.show)
+    }
+
+    fn persist(&self) {
+        let saved = self.inner.lock().unwrap().saved.clone();
+        match saved {
+            Some(s) => {
+                if let Ok(text) = serde_json::to_string_pretty(&s) {
+                    let _ = write_atomic(&self.folder.join("account.json"), text.as_bytes());
+                }
+            }
+            None => {
+                let _ = std::fs::remove_file(self.folder.join("account.json"));
+            }
+        }
+    }
+
+    // This computer forgets the account (the account itself stays, for another log in)
+    fn forget(&self) {
+        let old = {
+            let mut i = self.inner.lock().unwrap();
+            i.access = None;
+            i.now_said = None;
+            i.saved.take()
+        };
+        if let Some(s) = old {
+            if let Some(e) = keyring_entry(&s.username) {
+                let _ = e.delete_credential();
+            }
+        }
+        self.persist();
+    }
+
+    // ---- the sign-in service ----
+
+    async fn signin(&self, action: &str, body: Value) -> Result<Value, Problem> {
+        let resp = self
+            .client
+            .post(format!("{}/", self.signin))
+            .header("Content-Type", "application/x-amz-json-1.1")
+            .header(
+                "X-Amz-Target",
+                format!("AWSCognitoIdentityProviderService.{action}"),
+            )
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|_| Problem::new("network", ""))?;
+        let ok = resp.status().is_success();
+        let reply: Value = resp.json().await.unwrap_or(Value::Null);
+        if ok {
+            return Ok(reply);
+        }
+        // "__type" is the kind, sometimes with a prefix ending in '#'
+        let kind = reply["__type"].as_str().unwrap_or("");
+        let kind = kind.rsplit('#').next().unwrap_or(kind);
+        Err(Problem::new(kind, reply["message"].as_str().unwrap_or("")))
+    }
+
+    pub async fn sign_up(
+        &self,
+        username: &str,
+        email: &str,
+        password: &str,
+    ) -> Result<(), Problem> {
+        if !valid_username(username) {
+            return Err(Problem::plain(
+                "Usernames are 3 to 20 letters, digits or _.",
+            ));
+        }
+        if !plausible_email(email) {
+            return Err(Problem::plain("That email does not look right."));
+        }
+        if let Some(p) = password_problem(password) {
+            return Err(Problem::plain(p));
+        }
+        self.signin(
+            "SignUp",
+            json!({"ClientId": CLIENT_ID, "Username": username, "Password": password,
+                   "UserAttributes": [{"Name": "email", "Value": email}]}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn confirm(&self, username: &str, code: &str) -> Result<(), Problem> {
+        self.signin(
+            "ConfirmSignUp",
+            json!({"ClientId": CLIENT_ID, "Username": username, "ConfirmationCode": code.trim()}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn resend(&self, username: &str) -> Result<(), Problem> {
+        self.signin(
+            "ResendConfirmationCode",
+            json!({"ClientId": CLIENT_ID, "Username": username}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn forgot(&self, username: &str) -> Result<(), Problem> {
+        if username.trim().is_empty() {
+            return Err(Problem::plain("Type your username or email first."));
+        }
+        self.signin(
+            "ForgotPassword",
+            json!({"ClientId": CLIENT_ID, "Username": username.trim()}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn reset(&self, username: &str, code: &str, password: &str) -> Result<(), Problem> {
+        if let Some(p) = password_problem(password) {
+            return Err(Problem::plain(p));
+        }
+        self.signin(
+            "ConfirmForgotPassword",
+            json!({"ClientId": CLIENT_ID, "Username": username.trim(), "ConfirmationCode": code.trim(), "Password": password}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    // With the username or the email. On success this computer remembers the account.
+    pub async fn log_in(&self, name: &str, password: &str) -> Result<LogIn, Problem> {
+        if name.trim().is_empty() || password.is_empty() {
+            return Err(Problem::plain("Type your username and password."));
+        }
+        let reply = match self
+            .signin(
+                "InitiateAuth",
+                json!({"ClientId": CLIENT_ID, "AuthFlow": "USER_PASSWORD_AUTH",
+                       "AuthParameters": {"USERNAME": name.trim(), "PASSWORD": password}}),
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(p) if p.kind == "UserNotConfirmedException" => return Ok(LogIn::NeedsCode),
+            Err(p) => return Err(p),
+        };
+        let auth = &reply["AuthenticationResult"];
+        let (Some(access), Some(refresh)) =
+            (auth["AccessToken"].as_str(), auth["RefreshToken"].as_str())
+        else {
+            return Err(Problem::new("", ""));
+        };
+        // who this is (the name may have been an email) and whether they are shown
+        let me = self
+            .people_call(reqwest::Method::GET, "people/me", None, access)
+            .await
+            .map_err(|_| Problem::new("", ""))?;
+        let Some(username) = me["username"].as_str().filter(|u| valid_username(u)) else {
+            return Err(Problem::new("", ""));
+        };
+        self.forget();
+        keyring_entry(username)
+            .ok_or_else(|| {
+                Problem::plain("Could not save the log in in the system credential store.")
+            })?
+            .set_password(refresh)
+            .map_err(|_| {
+                Problem::plain("Could not save the log in in the system credential store.")
+            })?;
+        {
+            let mut i = self.inner.lock().unwrap();
+            i.saved = Some(Saved {
+                username: username.to_string(),
+                show: me["show"].as_bool().unwrap_or(false),
+                nudge_seen: 0,
+            });
+            i.access = Some((access.to_string(), expiry(auth)));
+        }
+        self.persist();
+        Ok(LogIn::Done)
+    }
+
+    // The short-lived key, renewed with the long-lived one when it is about to run out.
+    // None: not logged in, or the service could not be reached. A refused key logs this computer out.
+    async fn access(&self) -> Option<String> {
+        let username = {
+            let i = self.inner.lock().unwrap();
+            if let Some((token, until)) = &i.access {
+                if Instant::now() < *until {
+                    return Some(token.clone());
+                }
+            }
+            i.saved.as_ref()?.username.clone()
+        };
+        let refresh = keyring_entry(&username)?.get_password().ok()?;
+        match self
+            .signin(
+                "InitiateAuth",
+                json!({"ClientId": CLIENT_ID, "AuthFlow": "REFRESH_TOKEN_AUTH", "AuthParameters": {"REFRESH_TOKEN": refresh}}),
+            )
+            .await
+        {
+            Ok(reply) => {
+                let auth = &reply["AuthenticationResult"];
+                let token = auth["AccessToken"].as_str()?.to_string();
+                self.inner.lock().unwrap().access = Some((token.clone(), expiry(auth)));
+                Some(token)
+            }
+            Err(p) if p.kind == "NotAuthorizedException" || p.kind == "UserNotFoundException" => {
+                self.forget(); // logged out everywhere, or the account is gone
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    pub async fn log_out(&self) {
+        // leave the list first: nobody should stay shown with a status that can no longer change
+        if self.shown() {
+            let _ = self.set_show(false).await;
+        }
+        let username = self
+            .inner
+            .lock()
+            .unwrap()
+            .saved
+            .as_ref()
+            .map(|s| s.username.clone());
+        if let Some(refresh) = username.and_then(|u| keyring_entry(&u)?.get_password().ok()) {
+            let _ = self
+                .signin(
+                    "RevokeToken",
+                    json!({"ClientId": CLIENT_ID, "Token": refresh}),
+                )
+                .await;
+        }
+        self.forget();
+    }
+
+    // The account is deleted at the sign-in service, and its row in the list with it
+    pub async fn delete_account(&self) -> Result<(), Problem> {
+        let Some(token) = self.access().await else {
+            return Err(Problem::plain("Log in again first."));
+        };
+        if self
+            .people_call(
+                reqwest::Method::PUT,
+                "people/me",
+                Some(json!({"show": false})),
+                &token,
+            )
+            .await
+            .is_err()
+        {
+            return Err(Problem::new("network", ""));
+        }
+        self.signin("DeleteUser", json!({"AccessToken": token}))
+            .await?;
+        self.forget();
+        Ok(())
+    }
+
+    // ---- People ----
+
+    async fn people_call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+        token: &str,
+    ) -> Result<Value, ApiError> {
+        let resp = self
+            .client
+            .request(method, format!("{}/{}", self.api, path))
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(body.map(|b| b.to_string()).unwrap_or_default())
+            .send()
+            .await
+            .map_err(|_| ApiError::Other)?;
+        match resp.status().as_u16() {
+            200..=299 => Ok(resp.json().await.unwrap_or(Value::Null)),
+            401 => Err(ApiError::SignedOut),
+            404 => Err(ApiError::Gone),
+            409 => Err(ApiError::NotShown),
+            429 => Err(ApiError::TooSoon),
+            _ => Err(ApiError::Other),
+        }
+    }
+
+    pub async fn set_show(&self, on: bool) -> Result<(), Problem> {
+        let Some(token) = self.access().await else {
+            return Err(Problem::plain("Log in again first."));
+        };
+        match self
+            .people_call(
+                reqwest::Method::PUT,
+                "people/me",
+                Some(json!({"show": on})),
+                &token,
+            )
+            .await
+        {
+            Ok(_) => {
+                {
+                    let mut i = self.inner.lock().unwrap();
+                    if let Some(s) = i.saved.as_mut() {
+                        s.show = on;
+                    }
+                    i.now_said = None; // a new row starts with nothing on it
+                }
+                self.persist();
+                Ok(())
+            }
+            Err(ApiError::SignedOut) => {
+                self.inner.lock().unwrap().access = None;
+                Err(Problem::plain("Log in again first."))
+            }
+            Err(_) => Err(Problem::new("network", "")),
+        }
+    }
+
+    // Tap someone in the list: one of the fixed messages reaches their pill. Both must be shown.
+    pub async fn nudge(&self, to: &str, kind: i64) -> Result<(), Problem> {
+        if !valid_username(to) || !(0..NUDGE_KINDS).contains(&kind) {
+            return Err(Problem::plain("That did not work. Try again."));
+        }
+        if !self.shown() {
+            return Err(Problem::plain(
+                "Switch on “Show me” first, so they can see who it is from.",
+            ));
+        }
+        let Some(token) = self.access().await else {
+            return Err(Problem::plain("Log in again first."));
+        };
+        match self
+            .people_call(
+                reqwest::Method::POST,
+                "people/nudge",
+                Some(json!({"to": to, "kind": kind})),
+                &token,
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(ApiError::TooSoon) => Err(Problem::plain("Give it a moment before the next one.")),
+            Err(ApiError::NotShown) => Err(Problem::plain(
+                "Switch on “Show me” first, so they can see who it is from.",
+            )),
+            Err(ApiError::Gone) => Err(Problem::plain("They are no longer in the list.")),
+            Err(ApiError::SignedOut) => {
+                self.inner.lock().unwrap().access = None;
+                Err(Problem::plain("Log in again first."))
+            }
+            Err(ApiError::Other) => Err(Problem::new("network", "")),
+        }
+    }
+
+    // Was this person nudged since the last look? Only while shown (nobody can nudge someone hidden).
+    // It reads the public list, which the site keeps for a few seconds: asking often costs little.
+    pub async fn check_nudge(&self) -> Option<(String, i64)> {
+        let (me, seen) = {
+            let i = self.inner.lock().unwrap();
+            let s = i.saved.as_ref().filter(|s| s.show)?;
+            (s.username.clone(), s.nudge_seen)
+        };
+        let list = self.people().await.ok()?;
+        let (from, kind, at) = new_nudge(&list, &me, seen)?;
+        {
+            let mut i = self.inner.lock().unwrap();
+            if let Some(s) = i.saved.as_mut() {
+                s.nudge_seen = at;
+            }
+        }
+        self.persist();
+        Some((from, kind))
+    }
+
+    // Everyone who chose to be shown. Public, so it needs no log in.
+    pub async fn people(&self) -> Result<Value, Problem> {
+        let resp = self
+            .client
+            .get(format!("{}/api/people", self.site))
+            .send()
+            .await
+            .map_err(|_| Problem::new("network", ""))?;
+        if !resp.status().is_success() {
+            return Err(Problem::plain(
+                "The list could not be loaded. Try again in a moment.",
+            ));
+        }
+        resp.json()
+            .await
+            .map_err(|_| Problem::plain("The list could not be loaded. Try again in a moment."))
+    }
+
+    // What is running now, for the list. Only while logged in and shown. The newest status wins: if
+    // several arrive while one is being sent, only the last goes out next.
+    // false = it could not be delivered (true also when there was nothing to do).
+    pub async fn now(&self, status: &Value) -> bool {
+        if !self.shown() {
+            return true;
+        }
+        let status = people_status(status);
+        {
+            let mut i = self.inner.lock().unwrap();
+            // the page repeats its status every 30 seconds; the list counts down by itself, so a
+            // repeat that says nothing new is not sent
+            if i.now_latest.is_none() {
+                if let Some((said, at)) = &i.now_said {
+                    if says_the_same(said, at.elapsed().as_secs_f64(), &status) {
+                        return true;
+                    }
+                }
+            }
+            i.now_latest = Some(status);
+            if i.now_busy {
+                return true;
+            }
+            i.now_busy = true;
+        }
+        let (mut tries, mut delivered) = (0, true);
+        loop {
+            let next = {
+                let mut i = self.inner.lock().unwrap();
+                let next = i.now_latest.take();
+                if next.is_none() {
+                    i.now_busy = false;
+                }
+                next
+            };
+            let Some(status) = next else { break };
+            let Some(token) = self.access().await else {
+                self.inner.lock().unwrap().now_busy = false;
+                return false;
+            };
+            match self
+                .people_call(
+                    reqwest::Method::PUT,
+                    "people/now",
+                    Some(status.clone()),
+                    &token,
+                )
+                .await
+            {
+                Ok(_) => {
+                    tries = 0;
+                    delivered = true;
+                    self.inner.lock().unwrap().now_said = Some((status, Instant::now()));
+                }
+                Err(ApiError::TooSoon) if tries < 3 => {
+                    tries += 1;
+                    {
+                        let mut i = self.inner.lock().unwrap();
+                        if i.now_latest.is_none() {
+                            i.now_latest = Some(status);
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(3300)).await;
+                }
+                Err(ApiError::NotShown) => {
+                    // removed from the list elsewhere (another computer): this one follows
+                    {
+                        let mut i = self.inner.lock().unwrap();
+                        if let Some(s) = i.saved.as_mut() {
+                            s.show = false;
+                        }
+                    }
+                    self.persist();
+                    tries = 0;
+                }
+                Err(ApiError::SignedOut) => {
+                    self.inner.lock().unwrap().access = None; // ask for a new key next time
+                    tries = 0;
+                    delivered = false;
+                }
+                Err(_) => {
+                    tries = 0;
+                    delivered = false;
+                }
+            }
+        }
+        delivered
+    }
+}
+
+// A minute early, so a key is never used in its last seconds
+fn expiry(auth: &Value) -> Instant {
+    let secs = auth["ExpiresIn"].as_u64().unwrap_or(3600);
+    Instant::now() + Duration::from_secs(secs.saturating_sub(60).max(30))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usernames_are_plain() {
+        for good in ["abc", "Aqmal", "sara_99", "A2345678901234567890"] {
+            assert!(valid_username(good), "{good}");
+        }
+        for bad in [
+            "",
+            "ab",
+            "A23456789012345678901",
+            "a b",
+            "nik@mail.com",
+            "<b>x</b>",
+            "名前名前",
+        ] {
+            assert!(!valid_username(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn emails_are_only_roughly_checked() {
+        for good in ["a@b.co", "first.last+tag@uni.edu.my"] {
+            assert!(plausible_email(good), "{good}");
+        }
+        for bad in [
+            "", "a", "a@b", "@b.co", "a@.co", "a@b.", "a b@c.co", "a@b@c.co",
+        ] {
+            assert!(!plausible_email(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn passwords_follow_the_services_rule() {
+        assert!(password_problem("abc12345").is_none());
+        assert!(password_problem("abc1234").is_some()); // too short
+        assert!(password_problem("ABCD1234").is_some()); // no small letter
+        assert!(password_problem("abcdefgh").is_some()); // no digit
+    }
+
+    #[test]
+    fn the_activitys_name_never_goes_to_the_list() {
+        let page = json!({"state": "running", "name": "Secret thesis", "detail": "chapter 4",
+                          "category": "Academic", "color": "#3987e5", "remaining": 899.6, "planned": 25});
+        let out = people_status(&page);
+        assert_eq!(
+            out,
+            json!({"state": "running", "category": "Academic", "color": "#3987e5", "remaining": 900, "planned": 25})
+        );
+        assert!(!out.to_string().contains("Secret"));
+    }
+
+    #[test]
+    fn a_break_says_no_category_and_anything_else_is_idle() {
+        let rest = people_status(
+            &json!({"state": "break", "name": "Break", "category": "Academic", "remaining": 120, "planned": 5}),
+        );
+        assert_eq!(
+            rest,
+            json!({"state": "break", "remaining": 120, "planned": 5})
+        );
+        assert_eq!(
+            people_status(&json!({"state": "dancing"})),
+            json!({"state": "idle"})
+        );
+        assert_eq!(people_status(&json!({})), json!({"state": "idle"}));
+        assert_eq!(
+            people_status(&json!({"state": "idle", "category": "x"})),
+            json!({"state": "idle"})
+        );
+    }
+
+    #[test]
+    fn a_repeat_that_says_nothing_new_is_not_sent() {
+        let said = json!({"state": "running", "category": "Academic", "color": "#3987e5", "remaining": 900, "planned": 25});
+        // 30 seconds later the page repeats it with 30 seconds less: the list already shows that
+        let later = json!({"state": "running", "category": "Academic", "color": "#3987e5", "remaining": 870, "planned": 25});
+        assert!(says_the_same(&said, 30.0, &later));
+        // five minutes were added, it was paused, or another category: those are news
+        assert!(!says_the_same(
+            &said,
+            30.0,
+            &json!({"state": "running", "category": "Academic", "color": "#3987e5", "remaining": 1170})
+        ));
+        assert!(!says_the_same(
+            &said,
+            30.0,
+            &json!({"state": "paused", "category": "Academic", "color": "#3987e5", "remaining": 870})
+        ));
+        assert!(!says_the_same(
+            &said,
+            30.0,
+            &json!({"state": "running", "category": "Soul", "color": "#3987e5", "remaining": 870})
+        ));
+        assert!(!says_the_same(&said, 30.0, &json!({"state": "idle"})));
+        assert!(says_the_same(
+            &json!({"state": "idle"}),
+            500.0,
+            &json!({"state": "idle"})
+        ));
+        let paused = json!({"state": "paused", "remaining": 400});
+        assert!(says_the_same(&paused, 600.0, &paused));
+    }
+
+    #[test]
+    fn a_nudge_is_announced_once_and_only_while_fresh() {
+        let list = |at: i64| {
+            json!({"now": 10_000, "people": [
+            {"username": "sara_99", "state": "idle"},
+            {"username": "Aqmal", "state": "idle", "nudge": {"from": "sara_99", "at": at, "kind": 2}}]})
+        };
+        assert_eq!(
+            new_nudge(&list(9_990), "aqmal", 0),
+            Some(("sara_99".into(), 2, 9_990))
+        );
+        assert_eq!(new_nudge(&list(9_990), "Aqmal", 9_990), None); // already announced
+        assert_eq!(new_nudge(&list(9_000), "Aqmal", 0), None); // old news: the computer was off
+        assert_eq!(new_nudge(&list(9_990), "sara_99", 0), None); // it was not for her
+        assert_eq!(new_nudge(&list(9_990), "nobody", 0), None);
+    }
+
+    #[test]
+    fn a_nudge_with_anything_odd_in_it_is_dropped() {
+        let odd = |from: &str, kind: i64| json!({"now": 100, "people": [{"username": "Aqmal", "nudge": {"from": from, "at": 90, "kind": kind}}]});
+        assert_eq!(new_nudge(&odd("<img src=x>", 0), "Aqmal", 0), None);
+        assert_eq!(new_nudge(&odd("sara_99", 77), "Aqmal", 0), None);
+        assert!(new_nudge(&odd("sara_99", 3), "Aqmal", 0).is_some());
+    }
+
+    #[test]
+    fn a_long_category_is_cut() {
+        let out =
+            people_status(&json!({"state": "paused", "category": "C".repeat(80), "remaining": 5}));
+        assert_eq!(out["category"].as_str().unwrap().len(), 24);
+    }
+
+    #[test]
+    fn the_services_answers_become_plain_words() {
+        assert!(friendly("UsernameExistsException", "").contains("taken"));
+        assert!(friendly("CodeMismatchException", "").contains("code"));
+        // a wrong name and a wrong password read the same: nobody learns which usernames exist
+        assert_eq!(
+            friendly("NotAuthorizedException", ""),
+            friendly("UserNotFoundException", "")
+        );
+        // nothing from the service is passed on as it came
+        assert!(!friendly("SomethingNew", "internal detail 123").contains("internal"));
+    }
+}

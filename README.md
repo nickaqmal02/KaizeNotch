@@ -177,3 +177,24 @@ The report template (`src-tauri/assets/report_template.html`) is a copy of
 ## License
 
 MIT
+
+## People (optional account)
+
+**People** at the bottom of the panel opens a log in form. An account is optional: everything else
+works the same without one.
+
+- **Sign up** with a username (3 to 20 letters, digits or `_`), an email and a password. A code is
+  sent to the email to confirm it. A forgotten password is reset the same way.
+- **Logged in**, a **People** tab appears beside your categories. It lists the people who chose to be
+  shown: who is focusing now, on which category, and the time left.
+- **Show me** is off until you switch it on. Then others see your username, whether you are focusing,
+  the category and the time left: never the activity's name. The list is public (it is also on a web
+  page). Switching it off removes you from the list.
+- **Nudge**: click someone in the list and pick one of four short messages ("Study, study!", "Focus
+  with me?", "You can do it!", "Take a break"). It shows on their pill for a few seconds with your
+  username. Both of you must have Show me on, and there is no free text.
+- **Account** on the People tab has **Log out** (it takes you off the list and makes this computer
+  forget the account) and **Delete…** (removes the account for good).
+
+The password is never stored. The log in is kept in Windows Credential Manager; `account.json` in the
+data folder holds only the username.

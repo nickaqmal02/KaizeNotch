@@ -22,7 +22,12 @@ const ui = {
   sharing: false, quitting: false,
   praying: false, pray: {}, prayProblem: "",
   startup: false, startupProblem: "",   // the start-with-Windows form (power button, top right)
+  nudgeTo: null,                        // the person tapped in the People list: their row shows the messages to send
+  people: false,                        // the People form: log in or sign up, then the list
+  acct: { mode: "login", name: "", email: "", password: "", code: "", problem: "", note: "", busy: false, sure: false },
 };
+let account = { available: false, signedIn: false, show: false };   // from Rust: signedIn, username, show
+let people = null, peopleProblem = "", peopleSkew = 0;              // the list, and the server's clock minus ours (seconds)
 let share = { available: false, state: "off" };   // from Rust: state off | working | on, url, updated, error
 let run = null;    // { name, detail, category, planned, startedAt, endAt, remaining, paused }
 let rest = null;   // { name, endAt, remaining, paused }
@@ -271,7 +276,7 @@ setInterval(() => {
 }, 250);
 
 // ---------- edits ----------
-function typing() { return ui.adding || ui.addingCat || ui.editing !== null || ui.sharing || ui.quitting || ui.praying || ui.startup; }
+function typing() { return ui.adding || ui.addingCat || ui.editing !== null || ui.sharing || ui.quitting || ui.praying || ui.startup || ui.people; }
 
 async function saveSubjects(list) {
   S = await call("save_subjects", { subjects: list });
@@ -315,7 +320,7 @@ async function saveEdit() {
   await saveSubjects(list);
 }
 
-function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.startup = false; ui.catProblem = ""; ui.prayProblem = ""; ui.startupProblem = ""; render(); }
+function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.startup = false; ui.people = false; ui.acct.password = ""; ui.acct.sure = false; ui.catProblem = ""; ui.prayProblem = ""; ui.startupProblem = ""; render(); }
 
 async function removeSubject(name) {
   ui.editing = null;
@@ -364,10 +369,15 @@ function renderPill() {
   const oval = (cls, inner, tint) => `<span class="oval ${cls}"${tint ? ` style="--t:${tint}"` : ""}>${inner}</span>`;
   let kind, html;
   pill.style.setProperty("--p", progress());
+  if (nudge && Date.now() > nudge.until) nudge = null;
   // a prayer is near while something else runs: its countdown gets an oval of its own, in the middle
   const rem = reminder();
   const mark = rem ? oval("mid", `<span class="ic">${MOON}</span><span class="prayclock" title="${esc(rem.name)} ${esc(rem.label)}">${rem.phase === "soon" ? clock(rem.left) : "Now"}</span>`, GOLD) : "";
-  if (run) {
+  if (nudge) {
+    // someone tapped you in the People list: their name and their words, for a few seconds, over anything else
+    kind = "nudge:" + nudge.from + nudge.at;
+    html = oval("subj", `<span class="ic">${ICON.bell}</span><span class="name">${esc(nudge.from)}</span>`, "var(--blue)") + oval("say", esc(NUDGES[nudge.kind] || NUDGES[0]), "var(--blue)");
+  } else if (run) {
     const c = accent(run.name);
     kind = "run:" + run.name + "|" + (run.detail || "") + (run.paused ? "|paused" : "") + (rem ? "|pray:" + rem.phase : "");
     pill.style.setProperty("--c", c);
@@ -420,7 +430,7 @@ function renderPill() {
 // Growing: the window gets room first, then the shape widens. Shrinking: the other way round.
 let pillWide = false, wideToken = 0;
 function syncPillWidth() {
-  const want = !!(run || rest || ui.flash || reminder());
+  const want = !!(run || rest || ui.flash || nudge || reminder());
   if (want === pillWide) return;
   pillWide = want;
   const notch = $("#notch"), mine = ++wideToken;
@@ -482,7 +492,8 @@ function tabsHTML() {
     const x = on && !c.builtIn ? `<span data-act="rmcat" data-key="${esc(c.key)}" title="Remove this tab">×</span>` : "";
     return `<button class="tab ${on ? "on" : ""}" style="--c:${esc(c.color)}" data-act="tab" data-key="${esc(c.key)}"><span class="swatch">${catIcon(c.key)}</span>${esc(c.label)}${x}</button>`;
   }).join("");
-  return `<div class="toprow"><span class="grip" data-drag title="Drag to move · double-click to put it back at the top centre">⠿</span><div class="tabs">${tabs}<button class="tab add" data-act="addcat" title="Add a category">${ICON.plus}</button></div>
+  const ppl = account.signedIn ? `<button class="tab ptab ${onPeople() ? "on" : ""}" style="--c:#59a6ff" data-act="tab" data-key="${PEOPLE_TAB}" title="People: who is focusing now"><span class="swatch">${PERSON}</span>People</button>` : "";
+  return `<div class="toprow"><span class="grip" data-drag title="Drag to move · double-click to put it back at the top centre">⠿</span><div class="tabs">${tabs}${ppl}<button class="tab add" data-act="addcat" title="Add a category">${ICON.plus}</button></div>
     ${S.autostart && S.autostart.available ? `<button class="quit power${S.autostart.enabled ? " on" : ""}" data-act="startup" title="${esc(S.autostart.label)}: ${S.autostart.enabled ? "on" : "off"}">${ICON.power}</button>` : ""}
     <button class="quit" data-act="askquit" title="Quit KaizeNotch">${ICON.close}</button></div>`;
 }
@@ -602,8 +613,192 @@ async function setStartup(on) {
   render();
 }
 
+// ---------- account and People (optional) ----------
+// A nudge is one of these, by number (the server takes only the number: nobody can send their own words)
+const NUDGES = ["Study, study!", "Focus with me?", "You can do it!", "Take a break"];
+let nudge = null;        // the nudge the pill is showing: { from, kind, at, until }
+let pressing = false;    // a mouse button is down: do not rebuild what is under it, or the click is lost
+document.addEventListener("mousedown", () => { pressing = true; }, true);
+document.addEventListener("mouseup", () => { setTimeout(() => { pressing = false; }, 0); }, true);
+listen("nudge", (e) => {
+  const p = e.payload || {};
+  if (typeof p.from !== "string") return;
+  nudge = { from: p.from, kind: p.kind | 0, at: Date.now(), until: Date.now() + 12000 };
+  render();
+  const notch = $("#notch");                    // and the pill waves, so it is noticed
+  notch.classList.remove("pop"); void notch.offsetWidth; notch.classList.add("pop");
+  setTimeout(() => notch.classList.remove("pop"), 750);
+  setTimeout(() => { if (nudge && Date.now() >= nudge.until) { nudge = null; render(); } }, 12100);
+});
+async function sendNudge(to, kind) {
+  ui.nudgeTo = null;
+  try {
+    await invoke("people_nudge", { to, kind });
+    flash("Sent to " + to + ": " + NUDGES[kind], 3);
+  } catch (err) { ui.acct.problem = String(err); render(); }
+}
+// Logged in, People is a tab of its own beside the categories ("@" cannot be in a category's key)
+const PEOPLE_TAB = "@people";
+const onPeople = () => ui.tab === PEOPLE_TAB && account.signedIn;
+function leavePeople() { if (ui.tab === PEOPLE_TAB) ui.tab = (S.categories[0] || { key: "academic" }).key; }
+// What the People tab shows in place of the activities
+function peopleTabHTML() {
+  const busy = ui.acct.busy ? " disabled" : "";
+  return `<div class="people${enterGrid ? " enter" : ""}">
+    <label class="toggle pshow"><input type="checkbox" id="showMe" ${account.show ? "checked" : ""}${busy}><b>Show me</b><span>${account.show ? "others see your username, the category and the time left; never the activity's name" : "you are hidden; switch on to let others see what you are doing now"}</span></label>
+    ${ui.acct.problem ? `<div class="problem">${esc(ui.acct.problem)}</div>` : ""}
+    <div id="peopleBox">${peopleRowsHTML()}</div>
+    <div class="plinks"><span>Logged in as <b>${esc(account.username)}</b></span><span style="flex:1"></span><button data-act="peopleweb" title="Open the People page in the browser">Web page ↗</button><button data-act="people" title="Log out or delete the account">Account</button></div>
+  </div>`;
+}
+const PERSON = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="5" r="2.4" fill="currentColor"/><path d="M1.5 13c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4z" fill="currentColor"/><circle cx="11.6" cy="5.6" r="1.8" fill="currentColor" opacity=".6"/><path d="M11.4 8.6c1.9 0 3.3 1.2 3.3 3.2h-2.6c-.1-1.2-.6-2.3-1.5-3.1.3-.1.5-.1.8-.1z" fill="currentColor" opacity=".6"/></svg>';
+
+// What someone is doing this second, from what their app last said. A status that was never ended
+// (the app was closed) runs out by itself.
+function personNow(p) {
+  const age = Date.now() / 1000 + peopleSkew - (p.updatedAt || 0), rem = p.remaining || 0;
+  if (p.state === "running" || p.state === "break") {
+    const left = rem - age;
+    return left > -90 ? { state: p.state, left: Math.max(0, left) } : { state: "idle" };
+  }
+  if (p.state === "paused") return age < 2 * 3600 ? { state: "paused", left: rem } : { state: "idle" };
+  return { state: "idle" };
+}
+function peopleRowsHTML() {
+  if (!people) return `<div class="pempty">${peopleProblem ? esc(peopleProblem) : "Loading…"}</div>`;
+  if (!people.length) return `<div class="pempty">Nobody is shown yet. Switch on “Show me” to be the first.</div>`;
+  const rank = { running: 0, break: 1, paused: 2, idle: 3 };
+  const rows = people.map((p) => ({ p, st: personNow(p) }))
+    .sort((a, b) => rank[a.st.state] - rank[b.st.state] || String(a.p.username).localeCompare(String(b.p.username)));
+  const focusing = rows.filter((r) => r.st.state === "running").length;
+  const head = `<div class="phead"><b>${focusing}</b> focusing now · ${rows.length} shown</div>`;
+  return head + `<div class="plist">` + rows.map(({ p, st }) => {
+    const c = st.state !== "idle" && /^#[0-9a-fA-F]{6}$/.test(p.color || "") ? p.color : "";
+    const total = (p.planned || 0) * 60, done = st.state !== "idle" && total > 0 ? Math.min(100, Math.max(0, (1 - st.left / total) * 100)) : 0;
+    const what = st.state === "running" ? "Focusing" + (p.category ? " · " + esc(p.category) : "") : st.state === "break" ? "On a break"
+      : st.state === "paused" ? "Paused" + (p.category ? " · " + esc(p.category) : "") : "Not focusing";
+    const me = account.username && String(p.username).toLowerCase() === account.username.toLowerCase();
+    const pick = !me && ui.nudgeTo === p.username;
+    const can = !me && /^[A-Za-z0-9_]{3,20}$/.test(p.username);
+    return `<div class="prow ${st.state}${can ? " can" : ""}${pick ? " picked" : ""}"${c ? ` style="--c:${c}"` : ""}${can ? ` role="button" tabindex="0" data-act="nudgepick" data-name="${esc(p.username)}" title="Send ${esc(p.username)} a nudge"` : ""}><span class="pring" style="--p:${done.toFixed(1)}"><i>${esc(String(p.username || "?").slice(0, 1).toUpperCase())}</i></span>
+      <span class="pname">${esc(p.username)}${me ? ' <em>you</em>' : ""}</span><span class="pwhat">${what}</span>${st.state !== "idle" ? `<span class="pleft">${clock(st.left)}</span>` : ""}</div>${pick ? `<div class="pnudge">${NUDGES.map((t, i) => `<button data-act="nudge" data-name="${esc(p.username)}" data-kind="${i}">${esc(t)}</button>`).join("")}</div>` : ""}`;
+  }).join("") + `</div>`;
+}
+async function loadPeople() {
+  if (!onPeople() || !ui.open) return;
+  try {
+    const d = await invoke("people_list");
+    people = Array.isArray(d && d.people) ? d.people.filter((p) => p && typeof p.username === "string") : [];
+    if (d && typeof d.now === "number") { const k = d.now - Date.now() / 1000; if (Math.abs(k - peopleSkew) > 8) peopleSkew = k; }
+    peopleProblem = "";
+  } catch (err) { if (!people) peopleProblem = String(err); }
+  if (onPeople() && !pressing) render();
+}
+setInterval(loadPeople, 6000);
+// the countdowns move every second without redrawing the form
+setInterval(() => { const box = onPeople() && !pressing && document.getElementById("peopleBox"); if (box) box.innerHTML = peopleRowsHTML(); }, 1000);
+
+function peopleFormHTML() {
+  const a = ui.acct, busy = a.busy ? " disabled" : "";
+  const problem = a.problem ? `<div class="problem">${esc(a.problem)}</div>` : a.note ? `<div class="note">${esc(a.note)}</div>` : "";
+  const field = (label, id, type, value, hint, max) => `<div class="row"><span>${label}</span><input type="${type}" id="${id}" maxlength="${max}" placeholder="${hint}" value="${esc(value)}" autocomplete="off" spellcheck="false"></div>`;
+  if (account.signedIn) {
+    return `<div class="form">
+      <div class="row"><span>Account</span><span>Logged in as <b>${esc(account.username)}</b></span></div>
+      <div class="row"><span></span><span style="color:var(--muted)">Logging out takes you off the People list and makes this computer forget the account. You can log in again any time.</span></div>
+      ${problem}
+      ${a.sure ? `<div class="actions"><span style="flex:1;color:#ff8c85;font-size:11px;align-self:center">Delete your account for good?</span><button class="pillbtn" data-act="acnotsure">Keep it</button><button class="pillbtn danger" data-act="acdelete"${busy}>Delete account</button></div>`
+        : `<div class="actions"><button class="pillbtn danger" data-act="acsure" title="Delete this account">Delete…</button><span style="flex:1"></span>
+        <button class="pillbtn" data-act="cancel">Close</button><button class="pillbtn" data-act="aclogout"${busy}>Log out</button></div>`}
+    </div>`;
+  }
+  if (a.mode === "signup") {
+    return `<div class="form">
+      <div class="row"><span>Sign up</span><span style="color:var(--muted)">An account is optional. It lets you see who is focusing now, and be seen if you choose to.</span></div>
+      ${field("Username", "acName", "text", a.name, "3 to 20 letters, digits or _", 20)}
+      ${field("Email", "acEmail", "email", a.email, "for the code and a forgotten password", 254)}
+      ${field("Password", "acPass", "password", a.password, "8 or more, with a letter and a digit", 128)}
+      ${problem}
+      <div class="actions"><button class="pillbtn" data-act="acmode" data-mode="login">Back</button><button class="pillbtn primary" data-act="accreate"${busy}>${a.busy ? "Working…" : "Create account"}</button></div>
+    </div>`;
+  }
+  if (a.mode === "code") {
+    return `<div class="form">
+      <div class="row"><span>Code</span><span>We sent a code to your email. Type it here to finish.</span></div>
+      ${field("Code", "acCode", "text", a.code, "6 digits", 10)}
+      ${problem}
+      <div class="actions"><button class="pillbtn" data-act="acresend"${busy}>Send again</button><span style="flex:1"></span><button class="pillbtn" data-act="acmode" data-mode="login">Back</button><button class="pillbtn primary" data-act="acconfirm"${busy}>${a.busy ? "Working…" : "Confirm"}</button></div>
+    </div>`;
+  }
+  if (a.mode === "reset") {
+    return `<div class="form">
+      <div class="row"><span>Reset</span><span>If that account exists, a code is on its way to its email. Type it with a new password.</span></div>
+      ${field("Code", "acCode", "text", a.code, "6 digits", 10)}
+      ${field("New", "acPass", "password", a.password, "8 or more, with a letter and a digit", 128)}
+      ${problem}
+      <div class="actions"><button class="pillbtn" data-act="acmode" data-mode="login">Back</button><button class="pillbtn primary" data-act="acreset"${busy}>${a.busy ? "Working…" : "Save password"}</button></div>
+    </div>`;
+  }
+  return `<div class="form">
+    <div class="row"><span>People</span><span style="color:var(--muted)">Log in to see who is focusing right now. Optional: KaizeNotch works the same without an account.</span></div>
+    ${field("Username", "acName", "text", a.name, "or your email", 254)}
+    ${field("Password", "acPass", "password", a.password, "", 128)}
+    ${problem}
+    <div class="actions"><button class="pillbtn" data-act="acforgot"${busy}>Forgot password</button><span style="flex:1"></span><button class="pillbtn" data-act="cancel">Close</button>
+      <button class="pillbtn" data-act="acmode" data-mode="signup">Sign up</button><button class="pillbtn primary" data-act="aclogin"${busy}>${a.busy ? "Working…" : "Log in"}</button></div>
+  </div>`;
+}
+
+// One account action: the button says Working…, a problem is shown in the form
+async function acct(work) {
+  const a = ui.acct;
+  if (a.busy) return;
+  a.busy = true; a.problem = ""; a.note = "";
+  render();
+  try { await work(a); } catch (err) { a.problem = String(err); }
+  a.busy = false;
+  render();
+}
+const acctActions = {
+  aclogin: () => acct(async (a) => {
+    const r = await invoke("account_log_in", { name: a.name, password: a.password });
+    if (r && r.needsCode) { a.mode = "code"; a.code = ""; a.note = "Your email is not confirmed yet. Type the code we sent, or press Send again."; return; }
+    account = r; a.password = ""; a.mode = "login"; people = null;
+    ui.people = false; ui.tab = PEOPLE_TAB; enterGrid = true;
+    loadPeople();
+  }),
+  accreate: () => acct(async (a) => {
+    await invoke("account_sign_up", { username: a.name, email: a.email, password: a.password });
+    a.mode = "code"; a.code = "";
+  }),
+  acconfirm: () => acct(async (a) => {
+    await invoke("account_confirm", { username: a.name, code: a.code });
+    a.code = "";
+    if (!a.password) { a.mode = "login"; a.note = "Email confirmed. Log in now."; return; }
+    const r = await invoke("account_log_in", { name: a.name, password: a.password });   // straight in after signing up
+    if (r && !r.needsCode) { account = r; a.password = ""; a.mode = "login"; people = null; ui.people = false; ui.tab = PEOPLE_TAB; enterGrid = true; loadPeople(); }
+  }),
+  acresend: () => acct(async (a) => { await invoke("account_resend", { username: a.name }); a.note = "A new code is on its way."; }),
+  acforgot: () => acct(async (a) => { await invoke("account_forgot", { name: a.name }); a.mode = "reset"; a.code = ""; a.password = ""; }),
+  acreset: () => acct(async (a) => {
+    await invoke("account_reset", { name: a.name, code: a.code, password: a.password });
+    a.mode = "login"; a.code = ""; a.password = ""; a.note = "Password changed. Log in with the new one.";
+  }),
+  aclogout: () => acct(async (a) => { account = await invoke("account_log_out"); people = null; a.sure = false; leavePeople(); }),
+  acdelete: () => acct(async (a) => { account = await invoke("account_delete"); people = null; a.sure = false; a.name = ""; leavePeople(); a.note = "Your account was deleted."; }),
+};
+async function setShowMe(on) {
+  await acct(async () => {
+    try { account = await invoke("account_show", { on }); }
+    catch (err) { account = await invoke("account_info"); throw err; }
+    lastNow = "";              // shown in the middle of a session: say it at once
+  });
+  loadPeople();
+}
+
 function formHTML() {
   if (ui.startup) return startupFormHTML();
+  if (ui.people) return peopleFormHTML();
   if (ui.praying) return prayerFormHTML();
   if (ui.quitting) {
     return `<div class="form">
@@ -646,6 +841,7 @@ function formHTML() {
 }
 
 function renderPanel() {
+  if (ui.tab === PEOPLE_TAB && !account.signedIn) leavePeople();   // logged out somewhere else
   const list = S.subjects.filter((s) => s.category === ui.tab);
   const add = ui.adding
     ? `<div class="tile add" style="padding:8px"><input type="text" id="newName" maxlength="${MAX_NAME}" placeholder="Name, then Enter" value="${esc(ui.newName)}" style="width:100%;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px;outline:none"></div>`
@@ -656,8 +852,8 @@ function renderPanel() {
   const sel = active && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
   const strip = document.querySelector("#panel .tabs"), keepScroll = strip ? strip.scrollLeft : 0;
   $("#panel").innerHTML = `${statusHTML()}${tabsHTML()}${formHTML()}
-    <div class="grid${enterGrid ? " enter" : ""}">${list.map(tileHTML).join("")}${add}</div>
-    <div class="foot">${foot}<span class="links">${S.prayer ? `<button data-act="pray" title="Prayer times">${MOON}${(() => { const n = nextPrayer(); return n ? esc(n.name) + " " + esc(n.label) : "Prayer times"; })()}</button>` : ""}${share.available ? `<button data-act="share" title="Share my report on the web">${share.state === "on" ? '<span class="live"></span>Sharing' : ICON.share + "Share"}</button>` : ""}<button data-act="report" title="Open my report">${ICON.chart}Report</button></span></div>`;
+    ${onPeople() ? peopleTabHTML() : `<div class="grid${enterGrid ? " enter" : ""}">${list.map(tileHTML).join("")}${add}</div>`}
+    <div class="foot">${foot}<span class="links">${S.prayer ? `<button data-act="pray" title="Prayer times">${MOON}${(() => { const n = nextPrayer(); return n ? esc(n.name) + " " + esc(n.label) : "Prayer times"; })()}</button>` : ""}${share.available ? `<button data-act="share" title="Share my report on the web">${share.state === "on" ? '<span class="live"></span>Sharing' : ICON.share + "Share"}</button>` : ""}${account.available ? `<button data-act="people" title="People: who is focusing now">${account.signedIn && account.show ? '<span class="live"></span>' : PERSON}People</button>` : ""}<button data-act="report" title="Open my report">${ICON.chart}Report</button></span></div>`;
   enterGrid = false;
   const again = keepId ? document.getElementById(keepId) : keepAct ? document.querySelector(`#panel .form [data-act="${keepAct}"]`) : null;
   if (again && again !== document.activeElement) {
@@ -672,7 +868,7 @@ function renderPanel() {
   }
   // forms and the status row animate in only when they are new, not on every redraw
   const form = document.querySelector("#panel .form"), status = document.querySelector("#panel .status");
-  const formKind = ui.startup ? "startup" : ui.praying ? "pray" : ui.quitting ? "quit" : ui.sharing ? "share" : ui.addingCat ? "cat" : ui.editing !== null ? "edit" : ui.choosing ? "choose:" + ui.choosing.name : S.autostart && S.autostart.ask ? "offer" : "";
+  const formKind = ui.startup ? "startup" : ui.people ? "people:" + (account.signedIn ? "in" : ui.acct.mode) : ui.praying ? "pray" : ui.quitting ? "quit" : ui.sharing ? "share" : ui.addingCat ? "cat" : ui.editing !== null ? "edit" : ui.choosing ? "choose:" + ui.choosing.name : S.autostart && S.autostart.ask ? "offer" : "";
   const statusKind = run ? "run:" + run.name : rest ? "rest" : lastPray;
   if (form && formKind !== lastForm) form.classList.add("enter");
   if (status && statusKind !== lastStatus) status.classList.add("enter");
@@ -692,6 +888,7 @@ function tellNow() {
     state: t.paused ? "paused" : run ? "running" : "break",
     name: t.name, detail: (run && run.detail) || undefined,
     color: run ? cat(run.category).color : undefined,
+    category: run ? cat(run.category).label : undefined,   // for the People list, which never gets the name
     remaining: Math.round(t.remaining), planned: run ? run.planned : Math.round((t.total || 0) / 60),
   };
   const key = !t ? "idle" : [status.state, status.name, status.detail, Math.round(t.endAt / 1000), t.paused ? Math.round(t.remaining) : ""].join("|");
@@ -910,7 +1107,7 @@ document.addEventListener("click", async (ev) => {
     case "pause": togglePause(); break;
     case "stop": await stop(false); break;
     case "skip": endBreak(false); break;
-    case "tab": if (ui.tab !== el.dataset.key) enterGrid = true; ui.tab = el.dataset.key; ui.adding = false; render(); break;
+    case "tab": if (ui.tab !== el.dataset.key) enterGrid = true; ui.tab = el.dataset.key; ui.adding = false; render(); if (onPeople()) loadPeople(); break;
     case "rmcat": await removeCategory(el.dataset.key); break;
     case "add": ui.editing = null; ui.adding = true; render(); focusFirstInput(); break;
     case "addcat": ui.addingCat = true; ui.catName = ""; ui.catProblem = ""; render(); focusFirstInput(); break;
@@ -978,6 +1175,25 @@ document.addEventListener("click", async (ev) => {
       share = await invoke("share_stop");
       render();
       break;
+    case "people": {
+      cancelEdit();
+      ui.acct.problem = ui.acct.note = "";
+      account = await invoke("account_info");
+      // logged in: the foot's button goes to the People tab; "Account" on that tab opens the form
+      if (account.signedIn && !el.closest(".plinks")) { if (ui.tab !== PEOPLE_TAB) enterGrid = true; ui.tab = PEOPLE_TAB; render(); loadPeople(); break; }
+      ui.people = true;
+      render();
+      break;
+    }
+    case "nudgepick": ui.acct.problem = ""; ui.nudgeTo = ui.nudgeTo === el.dataset.name ? null : el.dataset.name; render(); break;
+    case "nudge": await sendNudge(el.dataset.name, Number(el.dataset.kind)); break;
+    case "acmode": ui.acct.mode = el.dataset.mode; ui.acct.problem = ui.acct.note = ""; ui.acct.password = ""; render(); break;
+    case "acsure": ui.acct.sure = true; render(); break;
+    case "acnotsure": ui.acct.sure = false; render(); break;
+    case "peopleweb": invoke("people_open"); break;
+    case "aclogin": case "accreate": case "acconfirm": case "acresend": case "acforgot": case "acreset": case "aclogout": case "acdelete":
+      await acctActions[act]();
+      break;
     case "sharecopy": await invoke("share_copy"); flash("Link copied", 3); break;
     case "shareopen": invoke("share_open"); break;
   }
@@ -992,6 +1208,10 @@ document.addEventListener("input", (ev) => {
   if (t.id === "editOptions") ui.edit.options = t.value;
   if (t.id === "editHabit") ui.edit.isHabit = t.checked;
   if (t.id === "editCat") { ui.edit.category = t.value; render(); }
+  if (t.id === "acName") ui.acct.name = t.value;
+  if (t.id === "acEmail") ui.acct.email = t.value;
+  if (t.id === "acPass") ui.acct.password = t.value;
+  if (t.id === "acCode") ui.acct.code = t.value;
   if (t.id === "prayOn") ui.pray.enabled = t.checked;
   if (t.id === "prayHanafi") ui.pray.hanafi = t.checked;
   if (t.id === "prayMethod") ui.pray.method = t.value;
@@ -1018,6 +1238,7 @@ document.addEventListener("change", async (ev) => {
   }
   if (ev.target.id === "editHabit") ui.edit.isHabit = ev.target.checked;
   if (ev.target.id === "autoOn") await setStartup(ev.target.checked);
+  if (ev.target.id === "showMe") await setShowMe(ev.target.checked);
 });
 document.addEventListener("keydown", async (ev) => {
   const id = ev.target.id;
@@ -1025,7 +1246,11 @@ document.addEventListener("keydown", async (ev) => {
   // tiles are focusable: Enter or Space starts them, like a click
   if ((ev.key === "Enter" || ev.key === " ") && ev.target.matches && ev.target.matches(".tile[role=button]")) { ev.preventDefault(); ev.target.click(); return; }
   if (ev.key !== "Enter") return;
-  if (id === "newName") await addSubject();
+  if (id === "acName" || id === "acEmail" || id === "acPass" || id === "acCode") {
+    const m = ui.acct.mode;
+    await acctActions[m === "signup" ? "accreate" : m === "code" ? "acconfirm" : m === "reset" ? "acreset" : "aclogin"]();
+  }
+  else if (id === "newName") await addSubject();
   else if (id === "catName") await addCategory();
   else if (id === "editName" || id === "editOptions") await saveEdit();
   else if (id === "prayName" || id === "prayLat" || id === "prayLon") await savePrayer();
@@ -1118,6 +1343,7 @@ listen("autostart", () => refreshState());
   S = await invoke("get_state");
   setGlass(S.transparent);
   share = await invoke("share_info");
+  account = await invoke("account_info").catch(() => account);
   render();
   update = await invoke("latest_version").catch(() => null);
   if (update) render();
