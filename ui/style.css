@@ -683,3 +683,24 @@ input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
 #body { transform-origin: 50% 50%; }
 #notch.dragging #body { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .26), inset 0 0 16px rgba(120, 175, 255, .30); transition: box-shadow .25s ease, border-radius .3s var(--smooth); }
 #notch.dragging #pill .pgrip { opacity: 1; color: var(--text); }
+
+/* who sees me: private / selected / anyone, and the names selected */
+.paud { display: grid; gap: 6px; font-size: 12px; background: var(--tile); border-radius: 12px; padding: 8px 10px; }
+.paudtop { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.paudtop b { font-weight: 600; }
+.seg { display: inline-flex; padding: 2px; border-radius: 999px; background: rgba(255, 255, 255, .08); }
+.seg button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 11px; font-weight: 600; padding: 4px 11px; border-radius: 999px; cursor: pointer; transition: background .18s ease, color .18s ease; }
+.seg button:hover { color: var(--text); }
+.seg button.on { background: rgba(89, 166, 255, .32); color: var(--text); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14); }
+.seg button:focus-visible, .pallow button:focus-visible { outline: 2px solid rgba(89, 166, 255, .9); outline-offset: 1px; }
+.pdesc { color: var(--muted); line-height: 1.35; font-size: 11px; }
+.pallow { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; max-height: 84px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; }
+.pchip { display: inline-flex; align-items: center; gap: 2px; padding: 2px 3px 2px 9px; border-radius: 999px; background: rgba(89, 166, 255, .2); font-size: 11px; font-weight: 600; }
+.pchip button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; padding: 1px 5px; border-radius: 50%; }
+.pchip button:hover { color: var(--text); background: rgba(255, 255, 255, .14); }
+.pallow input { flex: 1 1 110px; min-width: 110px; border: 1px solid var(--line); background: rgba(0, 0, 0, .25); color: var(--text); border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 11px; outline: none; }
+.pallow input:focus { border-color: rgba(89, 166, 255, .8); }
+.padd { border: 0; border-radius: 999px; padding: 4px 11px; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; color: var(--text); background: rgba(89, 166, 255, .32); }
+.padd:hover { background: rgba(89, 166, 255, .48); }
+.paud button[disabled], .paud input[disabled] { opacity: .55; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .seg button { transition: none; } }

@@ -27,6 +27,10 @@ pub const DEFAULT_SITE: &str = "https://d1d0bflw5rdpts.cloudfront.net";
 pub const USERNAME_MIN: usize = 3;
 pub const USERNAME_MAX: usize = 20;
 pub const PASSWORD_MIN: usize = 8;
+// Who sees someone, like a messaging app's "last seen": nobody ("private": not in the list at all),
+// the people they name ("selected"), or everyone ("anyone", also on the web page)
+pub const AUDIENCES: [&str; 3] = ["private", "selected", "anyone"];
+pub const ALLOW_MAX: usize = 50;
 // A nudge is one of this many fixed messages (the page holds the words); never free text
 pub const NUDGE_KINDS: i64 = 4;
 // A nudge older than this when it is first seen is not announced (the computer was off)
@@ -92,6 +96,22 @@ pub fn people_status(status: &Value) -> Value {
         }
     }
     out
+}
+
+// The names someone selected, as they will be sent: real-looking usernames, each once (whatever the
+// capitals), never their own. None if a name is not a username or there are too many.
+pub fn clean_allow(names: &[String], me: &str) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        let n = n.trim();
+        if !valid_username(n) {
+            return None;
+        }
+        if !n.eq_ignore_ascii_case(me) && !out.iter().any(|o| o.eq_ignore_ascii_case(n)) {
+            out.push(n.to_string());
+        }
+    }
+    (out.len() <= ALLOW_MAX).then_some(out)
 }
 
 // The nudge on this person's own row that has not been announced yet: (from, kind, sent at).
@@ -201,9 +221,39 @@ struct Saved {
     username: String,
     #[serde(default)]
     show: bool,
+    // shown to whom ("anyone" or "selected"), and the names selected: remembered while private too
+    #[serde(default = "anyone")]
+    audience: String,
+    #[serde(default)]
+    allow: Vec<String>,
     // when the newest nudge that was already announced was sent (the server's clock, seconds)
     #[serde(default)]
     nudge_seen: i64,
+}
+
+fn anyone() -> String {
+    "anyone".to_string()
+}
+
+// What the service says about who sees this person: (shown, audience, the names selected)
+fn audience_from(me: &Value) -> (bool, String, Vec<String>) {
+    let show = me["show"].as_bool().unwrap_or(false);
+    let audience = match me["audience"].as_str() {
+        Some("selected") => "selected",
+        _ => "anyone",
+    };
+    let allow = me["allow"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|n| n.as_str())
+                .filter(|n| valid_username(n))
+                .take(ALLOW_MAX)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    (show, audience.to_string(), allow)
 }
 
 struct Inner {
@@ -328,9 +378,12 @@ impl Account {
         let i = self.inner.lock().unwrap();
         match &i.saved {
             Some(s) => {
-                json!({"available": true, "signedIn": true, "username": s.username, "show": s.show})
+                json!({"available": true, "signedIn": true, "username": s.username, "show": s.show,
+                    "audience": if s.show { s.audience.as_str() } else { "private" }, "allow": s.allow})
             }
-            None => json!({"available": true, "signedIn": false, "show": false}),
+            None => {
+                json!({"available": true, "signedIn": false, "show": false, "audience": "private", "allow": []})
+            }
         }
     }
 
@@ -504,9 +557,12 @@ impl Account {
         }
         {
             let mut i = self.inner.lock().unwrap();
+            let (show, audience, allow) = audience_from(&me);
             i.saved = Some(Saved {
                 username: username.to_string(),
-                show: me["show"].as_bool().unwrap_or(false),
+                show,
+                audience,
+                allow,
                 nudge_seen: 0,
             });
             i.access = Some((access.to_string(), expiry(auth)));
@@ -623,24 +679,84 @@ impl Account {
         }
     }
 
+    // Leave the list (private), keeping the names that were selected for next time
     pub async fn set_show(&self, on: bool) -> Result<(), Problem> {
+        let (audience, allow) = {
+            let i = self.inner.lock().unwrap();
+            match i.saved.as_ref() {
+                Some(s) => (s.audience.clone(), s.allow.clone()),
+                None => (anyone(), Vec::new()),
+            }
+        };
+        self.set_audience(if on { &audience } else { "private" }, &allow)
+            .await
+    }
+
+    // Who sees me: "private" (leave the list), "selected" (only `allow`) or "anyone"
+    pub async fn set_audience(&self, audience: &str, allow: &[String]) -> Result<(), Problem> {
+        if !AUDIENCES.contains(&audience) {
+            return Err(Problem::plain("That did not work. Try again."));
+        }
+        let me = self
+            .inner
+            .lock()
+            .unwrap()
+            .saved
+            .as_ref()
+            .map(|s| s.username.clone())
+            .unwrap_or_default();
+        let Some(allow) = clean_allow(allow, &me) else {
+            return Err(Problem::plain(if allow.len() > ALLOW_MAX {
+                "You can select up to 50 people."
+            } else {
+                "Usernames are 3 to 20 letters, digits or _."
+            }));
+        };
         let Some(token) = self.access().await else {
             return Err(Problem::plain("Log in again first."));
         };
+        let private = audience == "private";
+        let body = if private {
+            json!({"show": false})
+        } else {
+            json!({"show": true, "audience": audience, "allow": allow})
+        };
         match self
-            .people_call(
-                reqwest::Method::PUT,
-                "people/me",
-                Some(json!({"show": on})),
-                &token,
-            )
+            .people_call(reqwest::Method::PUT, "people/me", Some(body), &token)
             .await
         {
-            Ok(_) => {
+            Ok(said) => {
+                // The service must confirm the choice. One that does not know "selected" would show
+                // this person to everyone: leave the list at once instead.
+                if audience == "selected" && said["audience"].as_str() != Some("selected") {
+                    let _ = self
+                        .people_call(
+                            reqwest::Method::PUT,
+                            "people/me",
+                            Some(json!({"show": false})),
+                            &token,
+                        )
+                        .await;
+                    {
+                        let mut i = self.inner.lock().unwrap();
+                        if let Some(s) = i.saved.as_mut() {
+                            s.show = false;
+                        }
+                        i.now_said = None;
+                    }
+                    self.persist();
+                    return Err(Problem::plain(
+                        "That choice is not available yet. You are private for now; try again later.",
+                    ));
+                }
                 {
                     let mut i = self.inner.lock().unwrap();
                     if let Some(s) = i.saved.as_mut() {
-                        s.show = on;
+                        s.show = !private;
+                        if !private {
+                            s.audience = audience.to_string();
+                        }
+                        s.allow = allow; // remembered while private too
                     }
                     i.now_said = None; // a new row starts with nothing on it
                 }
@@ -662,7 +778,7 @@ impl Account {
         }
         if !self.shown() {
             return Err(Problem::plain(
-                "Switch on “Show me” first, so they can see who it is from.",
+                "Switch on “Who sees me” first, so they can see who it is from.",
             ));
         }
         let Some(token) = self.access().await else {
@@ -680,7 +796,7 @@ impl Account {
             Ok(_) => Ok(()),
             Err(ApiError::TooSoon) => Err(Problem::plain("Give it a moment before the next one.")),
             Err(ApiError::NotShown) => Err(Problem::plain(
-                "Switch on “Show me” first, so they can see who it is from.",
+                "Switch on “Who sees me” first, so they can see who it is from.",
             )),
             Err(ApiError::Gone) => Err(Problem::plain("They are no longer in the list.")),
             Err(ApiError::SignedOut) => {
@@ -692,7 +808,7 @@ impl Account {
     }
 
     // Was this person nudged since the last look? Only while shown (nobody can nudge someone hidden).
-    // It reads the public list, which the site keeps for a few seconds: asking often costs little.
+    // It reads this person's own view of the list.
     pub async fn check_nudge(&self) -> Option<(String, i64)> {
         let (me, seen) = {
             let i = self.inner.lock().unwrap();
@@ -711,8 +827,27 @@ impl Account {
         Some((from, kind))
     }
 
-    // Everyone who chose to be shown. Public, so it needs no log in.
+    // The people this person may see: logged in, the service gives their own view (everyone shown to
+    // anyone, and the people who selected them). Without a log in, or if that fails, the public list.
     pub async fn people(&self) -> Result<Value, Problem> {
+        let signed_in = self.inner.lock().unwrap().saved.is_some();
+        if signed_in {
+            if let Some(token) = self.access().await {
+                match self
+                    .people_call(reqwest::Method::GET, "people", None, &token)
+                    .await
+                {
+                    Ok(list) if list["people"].is_array() => return Ok(list),
+                    Err(ApiError::SignedOut) => self.inner.lock().unwrap().access = None,
+                    _ => {}
+                }
+            }
+        }
+        self.public_people().await
+    }
+
+    // Everyone who chose to be shown to anyone. Public (the site keeps it for a few seconds).
+    async fn public_people(&self) -> Result<Value, Problem> {
         let resp = self
             .client
             .get(format!("{}/api/people", self.site))
@@ -862,6 +997,43 @@ mod tests {
         assert_eq!(read_key(service, user).as_deref(), Some("short-key"));
         delete_key(service, user);
         assert_eq!(read_key(service, user), None);
+    }
+
+    #[test]
+    fn selected_names_are_cleaned() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // each once whatever the capitals, never myself, spaces around a name do not matter
+        assert_eq!(
+            clean_allow(&names(&["sara_99", "SARA_99", " Hakim ", "aqmal"]), "Aqmal"),
+            Some(names(&["sara_99", "Hakim"]))
+        );
+        assert_eq!(clean_allow(&[], "Aqmal"), Some(vec![]));
+        assert_eq!(clean_allow(&names(&["not a name!"]), "Aqmal"), None);
+        assert_eq!(clean_allow(&names(&["ab"]), "Aqmal"), None);
+        let many: Vec<String> = (0..=ALLOW_MAX).map(|i| format!("user_{i}")).collect();
+        assert_eq!(clean_allow(&many, "Aqmal"), None);
+        assert_eq!(
+            clean_allow(&many[..ALLOW_MAX], "Aqmal").map(|v| v.len()),
+            Some(ALLOW_MAX)
+        );
+    }
+
+    #[test]
+    fn who_sees_me_is_read_from_the_service_and_old_files() {
+        // an account file from before audiences: shown means shown to anyone
+        let old: Saved = serde_json::from_str(r#"{"username":"Aqmal","show":true}"#).unwrap();
+        assert_eq!((old.audience.as_str(), old.allow.len()), ("anyone", 0));
+        let me = json!({"username": "Aqmal", "show": true, "audience": "selected", "allow": ["sara_99", "<b>", 7]});
+        assert_eq!(
+            audience_from(&me),
+            (true, "selected".to_string(), vec!["sara_99".to_string()])
+        );
+        // an older service says only "show"
+        assert_eq!(
+            audience_from(&json!({"show": true})),
+            (true, "anyone".to_string(), vec![])
+        );
+        assert!(!audience_from(&json!({"show": false, "audience": "private", "allow": []})).0);
     }
 
     #[test]

@@ -641,11 +641,73 @@ async function sendNudge(to, kind) {
 const PEOPLE_TAB = "@people";
 const onPeople = () => ui.tab === PEOPLE_TAB && account.signedIn;
 function leavePeople() { if (ui.tab === PEOPLE_TAB) ui.tab = (S.categories[0] || { key: "academic" }).key; }
+// Who sees me, like a messaging app's "last seen": nobody, the people I select, or anyone
+const AUDIENCE = {
+  private: ["Private", "Nobody sees you. You still see the people who are shown to you."],
+  selected: ["Selected", "Only the people you select see your username, the category and the time left."],
+  anyone: ["Anyone", "Everyone sees your username, the category and the time left, also on the web page."],
+};
+const ALLOW_MAX = 50;
+// The names selected: while "Selected" is being set up they are in ui.allow (nothing is sent before
+// the first name: "selected" with nobody would be the same as private)
+function allowNow() { return ui.allow || account.allow || []; }
+function audienceHTML(busy) {
+  const now = ui.audPick || account.audience || "private", names = allowNow();
+  const seg = Object.keys(AUDIENCE).map((k) => `<button role="radio" aria-checked="${k === now}" class="${k === now ? "on" : ""}" data-act="aud" data-aud="${k}"${busy}>${AUDIENCE[k][0]}</button>`).join("");
+  const picker = now !== "selected" ? "" : `<div class="pallow">
+      ${names.map((n) => `<span class="pchip">${esc(n)}<button data-act="audremove" data-name="${esc(n)}" title="Remove ${esc(n)}" aria-label="Remove ${esc(n)}"${busy}>×</button></span>`).join("")}
+      <input id="audAdd" placeholder="${names.length ? "Add a username" : "Type a username, then Enter"}" value="${esc(ui.audAdd || "")}" maxlength="20" spellcheck="false" autocomplete="off"${busy}>
+      <button class="padd" data-act="audadd"${busy}>Add</button>
+    </div>`;
+  const count = now === "selected" ? (names.length ? ` ${names.length} selected.` : " Nobody is selected yet, so nobody sees you.") : "";
+  return `<div class="paud">
+    <div class="paudtop"><b>Who sees me</b><div class="seg" role="radiogroup" aria-label="Who sees me">${seg}</div></div>
+    <span class="pdesc">${AUDIENCE[now][1]}${count}${now !== "private" ? " Never the activity's name." : ""}</span>${picker}
+  </div>`;
+}
+async function setAudience(audience, allow) {
+  await acct(async () => {
+    try { account = await invoke("account_audience", { audience, allow }); ui.allow = null; ui.audPick = null; }
+    catch (err) { account = await invoke("account_info"); throw err; }
+    lastNow = "";              // shown in the middle of a session: say it at once
+  });
+  loadPeople();
+}
+async function pickAudience(k) {
+  ui.acct.problem = "";
+  if (k === "selected" && !allowNow().length) {   // choose the names first; private until then
+    ui.audPick = "selected"; ui.allow = [];
+    if (account.audience !== "private") await setAudience("private", []);
+    ui.audPick = "selected"; ui.allow = [];
+    render();
+    const box = document.getElementById("audAdd"); if (box) box.focus();
+    return;
+  }
+  await setAudience(k, allowNow());
+}
+async function addAllowed() {
+  const name = (ui.audAdd || "").trim().replace(/^@/, ""), names = allowNow();
+  if (!name) return;
+  const problem = !/^[A-Za-z0-9_]{3,20}$/.test(name) ? "Usernames are 3 to 20 letters, digits or _."
+    : name.toLowerCase() === String(account.username).toLowerCase() ? "That is you."
+    : names.some((n) => n.toLowerCase() === name.toLowerCase()) ? name + " is already selected."
+    : names.length >= ALLOW_MAX ? "You can select up to " + ALLOW_MAX + " people." : "";
+  if (problem) { ui.acct.problem = problem; render(); return; }
+  ui.audAdd = "";
+  await setAudience("selected", [...names, name]);
+  const box = document.getElementById("audAdd"); if (box) box.focus();
+}
+async function removeAllowed(name) {
+  const names = allowNow().filter((n) => n !== name);
+  if (names.length) await setAudience("selected", names);
+  else { await setAudience("private", []); ui.audPick = "selected"; ui.allow = []; render(); }   // nobody left: nobody sees you
+}
+
 // What the People tab shows in place of the activities
 function peopleTabHTML() {
   const busy = ui.acct.busy ? " disabled" : "";
   return `<div class="people${enterGrid ? " enter" : ""}">
-    <label class="toggle pshow"><input type="checkbox" id="showMe" ${account.show ? "checked" : ""}${busy}><b>Show me</b><span>${account.show ? "others see your username, the category and the time left; never the activity's name" : "you are hidden; switch on to let others see what you are doing now"}</span></label>
+    ${audienceHTML(busy)}
     ${ui.acct.problem ? `<div class="problem">${esc(ui.acct.problem)}</div>` : ""}
     <div id="peopleBox">${peopleRowsHTML()}</div>
     <div class="plinks"><span>Logged in as <b>${esc(account.username)}</b></span><span style="flex:1"></span><button data-act="peopleweb" title="Open the People page in the browser">Web page ↗</button><button data-act="people" title="Log out or delete the account">Account</button></div>
@@ -666,7 +728,7 @@ function personNow(p) {
 }
 function peopleRowsHTML() {
   if (!people) return `<div class="pempty">${peopleProblem ? esc(peopleProblem) : "Loading…"}</div>`;
-  if (!people.length) return `<div class="pempty">Nobody is shown yet. Switch on “Show me” to be the first.</div>`;
+  if (!people.length) return `<div class="pempty">Nobody is shown to you yet.</div>`;
   const rank = { running: 0, break: 1, paused: 2, idle: 3 };
   const rows = people.map((p) => ({ p, st: personNow(p) }))
     .sort((a, b) => rank[a.st.state] - rank[b.st.state] || String(a.p.username).localeCompare(String(b.p.username)));
@@ -784,18 +846,9 @@ const acctActions = {
     await invoke("account_reset", { name: a.name, code: a.code, password: a.password });
     a.mode = "login"; a.code = ""; a.password = ""; a.note = "Password changed. Log in with the new one.";
   }),
-  aclogout: () => acct(async (a) => { account = await invoke("account_log_out"); people = null; a.sure = false; leavePeople(); }),
+  aclogout: () => acct(async (a) => { account = await invoke("account_log_out"); people = null; ui.allow = null; ui.audPick = null; ui.audAdd = ""; a.sure = false; leavePeople(); }),
   acdelete: () => acct(async (a) => { account = await invoke("account_delete"); people = null; a.sure = false; a.name = ""; leavePeople(); a.note = "Your account was deleted."; }),
 };
-async function setShowMe(on) {
-  await acct(async () => {
-    try { account = await invoke("account_show", { on }); }
-    catch (err) { account = await invoke("account_info"); throw err; }
-    lastNow = "";              // shown in the middle of a session: say it at once
-  });
-  loadPeople();
-}
-
 function formHTML() {
   if (ui.startup) return startupFormHTML();
   if (ui.people) return peopleFormHTML();
@@ -1191,6 +1244,9 @@ document.addEventListener("click", async (ev) => {
     case "acsure": ui.acct.sure = true; render(); break;
     case "acnotsure": ui.acct.sure = false; render(); break;
     case "peopleweb": invoke("people_open"); break;
+    case "aud": await pickAudience(el.dataset.aud); break;
+    case "audadd": await addAllowed(); break;
+    case "audremove": await removeAllowed(el.dataset.name); break;
     case "aclogin": case "accreate": case "acconfirm": case "acresend": case "acforgot": case "acreset": case "aclogout": case "acdelete":
       await acctActions[act]();
       break;
@@ -1208,6 +1264,7 @@ document.addEventListener("input", (ev) => {
   if (t.id === "editOptions") ui.edit.options = t.value;
   if (t.id === "editHabit") ui.edit.isHabit = t.checked;
   if (t.id === "editCat") { ui.edit.category = t.value; render(); }
+  if (t.id === "audAdd") ui.audAdd = t.value;
   if (t.id === "acName") ui.acct.name = t.value;
   if (t.id === "acEmail") ui.acct.email = t.value;
   if (t.id === "acPass") ui.acct.password = t.value;
@@ -1238,7 +1295,6 @@ document.addEventListener("change", async (ev) => {
   }
   if (ev.target.id === "editHabit") ui.edit.isHabit = ev.target.checked;
   if (ev.target.id === "autoOn") await setStartup(ev.target.checked);
-  if (ev.target.id === "showMe") await setShowMe(ev.target.checked);
 });
 document.addEventListener("keydown", async (ev) => {
   const id = ev.target.id;
@@ -1250,6 +1306,7 @@ document.addEventListener("keydown", async (ev) => {
     const m = ui.acct.mode;
     await acctActions[m === "signup" ? "accreate" : m === "code" ? "acconfirm" : m === "reset" ? "acreset" : "aclogin"]();
   }
+  else if (id === "audAdd") await addAllowed();
   else if (id === "newName") await addSubject();
   else if (id === "catName") await addCategory();
   else if (id === "editName" || id === "editOptions") await saveEdit();
