@@ -516,29 +516,75 @@ async fn share_now(handle: AppHandle, status: serde_json::Value) -> Result<(), S
     }
 }
 
-// A nudge arrived: a short system sound, so it is noticed without looking at the pill. It is the
-// system's own notification sound, so it follows the person's sound settings (silent if they are off).
+// A nudge arrived: a short sound, so it is noticed without looking at the pill. The sender picked which
+// (a number; account::NUDGE_SOUND_NAMES). All of them are sounds that come with the system: nothing
+// is downloaded and nothing of the sender's is played. 0, or a sound that is missing, is the system's
+// own notification sound, which follows the person's sound settings (silent if they are off).
 #[cfg(windows)]
-fn nudge_sound() {
+fn nudge_sound(sound: i64) {
     #[link(name = "user32")]
     extern "system" {
         fn MessageBeep(kind: u32) -> i32;
     }
+    #[link(name = "winmm")]
+    extern "system" {
+        fn PlaySoundW(sound: *const u16, module: *mut std::ffi::c_void, flags: u32) -> i32;
+    }
     const MB_ICONASTERISK: u32 = 0x40; // the "Asterisk" sound; it plays on its own and returns at once
+    const SND_ASYNC: u32 = 0x1; // do not wait for the sound to end
+    const SND_NODEFAULT: u32 = 0x2; // no other sound in its place: the fallback below is ours
+    const SND_FILENAME: u32 = 0x20000;
+    // files every Windows 10 and 11 has in C:\Windows\Media
+    let file = match sound {
+        1 => "ding.wav",
+        2 => "chimes.wav",
+        3 => "notify.wav",
+        4 => "tada.wav",
+        5 => "chord.wav",
+        _ => "",
+    };
+    if !file.is_empty() {
+        let root = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+        let path = std::path::Path::new(&root).join("Media").join(file);
+        if path.is_file() {
+            use std::os::windows::ffi::OsStrExt;
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            let flags = SND_FILENAME | SND_ASYNC | SND_NODEFAULT;
+            if unsafe { PlaySoundW(wide.as_ptr(), std::ptr::null_mut(), flags) } != 0 {
+                return;
+            }
+        }
+    }
     unsafe {
         MessageBeep(MB_ICONASTERISK);
     }
 }
 
 #[cfg(target_os = "macos")]
-fn nudge_sound() {
+fn nudge_sound(sound: i64) {
+    let name = match sound {
+        1 => "Ping",
+        2 => "Purr",
+        3 => "Pop",
+        4 => "Hero",
+        5 => "Funk",
+        _ => "Glass",
+    };
     let _ = std::process::Command::new("/usr/bin/afplay")
-        .arg("/System/Library/Sounds/Glass.aiff")
+        .arg(format!("/System/Library/Sounds/{name}.aiff"))
         .spawn();
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn nudge_sound() {}
+fn nudge_sound(_sound: i64) {}
+
+// Hear a sound before sending it (the picker beside the nudge messages)
+#[tauri::command]
+fn nudge_sound_try(sound: i64) {
+    if (0..account::NUDGE_SOUNDS).contains(&sound) {
+        nudge_sound(sound);
+    }
+}
 
 // MARK: account and People (optional)
 
@@ -687,9 +733,9 @@ async fn people_list(handle: AppHandle) -> Result<serde_json::Value, String> {
 
 // A tap on someone in the list: one of the fixed messages, by number
 #[tauri::command]
-async fn people_nudge(handle: AppHandle, to: String, kind: i64) -> Result<(), String> {
+async fn people_nudge(handle: AppHandle, to: String, kind: i64, sound: i64) -> Result<(), String> {
     let a = the_account(&handle)?;
-    a.nudge(&to, kind).await.map_err(|p| p.text)
+    a.nudge(&to, kind, sound).await.map_err(|p| p.text)
 }
 
 #[tauri::command]
@@ -1147,6 +1193,7 @@ pub fn run() {
             speed_page_ready,
             people_list,
             people_nudge,
+            nudge_sound_try,
             people_open
         ])
         .setup(|app| {
@@ -1191,8 +1238,8 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     loop {
                         tokio::time::sleep(Duration::from_secs(20)).await;
-                        if let Some((from, kind)) = account.check_nudge().await {
-                            nudge_sound();
+                        if let Some((from, kind, sound)) = account.check_nudge().await {
+                            nudge_sound(sound);
                             let _ = handle
                                 .emit("nudge", serde_json::json!({"from": from, "kind": kind}));
                         }

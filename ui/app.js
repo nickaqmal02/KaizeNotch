@@ -616,6 +616,20 @@ async function setStartup(on) {
 // ---------- account and People (optional) ----------
 // A nudge is one of these, by number (the server takes only the number: nobody can send their own words)
 const NUDGES = ["Study, study!", "Focus with me?", "You can do it!", "Take a break"];
+// ...and comes with one of these sounds, also by number (the same order as NUDGE_SOUND_NAMES in
+// account.rs). The sender picks; the choice is remembered on this computer.
+const NUDGE_SOUNDS = ["Default", "Ding", "Chimes", "Notify", "Tada", "Chord"];
+const NOTE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5v8.1A2.4 2.4 0 1 0 7.5 13V5.6l5-1.2v4.7A2.4 2.4 0 1 0 14 11.5V1z" fill="currentColor"/></svg>';
+function nudgeSound() {
+  const n = Number(localStorage.getItem("nudgeSound"));
+  return Number.isInteger(n) && n >= 0 && n < NUDGE_SOUNDS.length ? n : 0;
+}
+function pickNudgeSound(n) {
+  if (!(n >= 0 && n < NUDGE_SOUNDS.length)) return;
+  localStorage.setItem("nudgeSound", String(n));
+  invoke("nudge_sound_try", { sound: n }).catch(() => {});   // hear it before sending it
+  render();
+}
 let nudge = null;        // the nudge the pill is showing: { from, kind, at, until }
 let pressing = false;    // a mouse button is down: do not rebuild what is under it, or the click is lost
 document.addEventListener("mousedown", () => { pressing = true; }, true);
@@ -633,7 +647,7 @@ listen("nudge", (e) => {
 async function sendNudge(to, kind) {
   ui.nudgeTo = null;
   try {
-    await invoke("people_nudge", { to, kind });
+    await invoke("people_nudge", { to, kind, sound: nudgeSound() });
     flash("Sent to " + to + ": " + NUDGES[kind], 3);
   } catch (err) { ui.acct.problem = String(err); render(); }
 }
@@ -746,7 +760,8 @@ function peopleRowsHTML() {
     const pick = !me && ui.nudgeTo === p.username;
     const can = !me && /^[A-Za-z0-9_]{3,20}$/.test(p.username);
     return `<div class="prow ${st.state}${can ? " can" : ""}${pick ? " picked" : ""}"${c ? ` style="--c:${c}"` : ""}${can ? ` role="button" tabindex="0" data-act="nudgepick" data-name="${esc(p.username)}" title="Send ${esc(p.username)} a nudge"` : ""}><span class="pring" style="--p:${done.toFixed(1)}"><i>${esc(String(p.username || "?").slice(0, 1).toUpperCase())}</i></span>
-      <span class="pname">${esc(p.username)}${me ? ' <em>you</em>' : ""}</span><span class="pwhat">${what}</span>${st.state !== "idle" ? `<span class="pleft">${clock(st.left)}</span>` : ""}</div>${pick ? `<div class="pnudge">${NUDGES.map((t, i) => `<button data-act="nudge" data-name="${esc(p.username)}" data-kind="${i}">${esc(t)}</button>`).join("")}</div>` : ""}`;
+      <span class="pname">${esc(p.username)}${me ? ' <em>you</em>' : ""}</span><span class="pwhat">${what}</span>${st.state !== "idle" ? `<span class="pleft">${clock(st.left)}</span>` : ""}</div>${pick ? `<div class="pnudge">${NUDGES.map((t, i) => `<button data-act="nudge" data-name="${esc(p.username)}" data-kind="${i}">${esc(t)}</button>`).join("")}
+        <div class="psound" role="radiogroup" aria-label="The sound it arrives with"><span title="The sound it arrives with">${NOTE}Sound</span>${NUDGE_SOUNDS.map((t, i) => `<button role="radio" aria-checked="${i === nudgeSound()}" class="${i === nudgeSound() ? "on" : ""}" data-act="nudgesound" data-sound="${i}" title="Play ${t} and send nudges with it">${t}</button>`).join("")}</div></div>` : ""}`;
   }).join("") + `</div>`;
 }
 async function loadPeople() {
@@ -1252,6 +1267,7 @@ document.addEventListener("click", async (ev) => {
       break;
     }
     case "nudgepick": ui.acct.problem = ""; ui.nudgeTo = ui.nudgeTo === el.dataset.name ? null : el.dataset.name; render(); break;
+    case "nudgesound": pickNudgeSound(Number(el.dataset.sound)); break;
     case "nudge": await sendNudge(el.dataset.name, Number(el.dataset.kind)); break;
     case "acmode": ui.acct.mode = el.dataset.mode; ui.acct.problem = ui.acct.note = ""; ui.acct.password = ""; render(); break;
     case "acsure": ui.acct.sure = true; render(); break;

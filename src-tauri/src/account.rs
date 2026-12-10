@@ -130,9 +130,14 @@ pub fn clean_allow(names: &[String], me: &str) -> Option<Vec<String>> {
     (out.len() <= ALLOW_MAX).then_some(out)
 }
 
-// The nudge on this person's own row that has not been announced yet: (from, kind, sent at).
+// The sounds a nudge can come with, by number (the sender picks; the names are for the picker).
+// 0 is the system's own notification sound, which is also what an older app's nudge gets.
+pub const NUDGE_SOUND_NAMES: [&str; 6] = ["Default", "Ding", "Chimes", "Notify", "Tada", "Chord"];
+pub const NUDGE_SOUNDS: i64 = NUDGE_SOUND_NAMES.len() as i64;
+
+// The nudge on this person's own row that has not been announced yet: (from, kind, sent at, sound).
 // `list` is the public list as the server gives it; `seen` is when the last announced one was sent.
-pub fn new_nudge(list: &Value, me: &str, seen: i64) -> Option<(String, i64, i64)> {
+pub fn new_nudge(list: &Value, me: &str, seen: i64) -> Option<(String, i64, i64, i64)> {
     let now = list["now"].as_i64()?;
     let row = list["people"].as_array()?.iter().find(|p| {
         p["username"]
@@ -149,7 +154,16 @@ pub fn new_nudge(list: &Value, me: &str, seen: i64) -> Option<(String, i64, i64)
         && now - at < NUDGE_FRESH_SECS
         && valid_username(from)
         && (0..NUDGE_KINDS).contains(&kind))
-    .then(|| (from.to_string(), kind, at))
+    .then(|| {
+        // a sound this version does not know plays as the default one
+        let sound = n["sound"].as_i64().unwrap_or(0);
+        let sound = if (0..NUDGE_SOUNDS).contains(&sound) {
+            sound
+        } else {
+            0
+        };
+        (from.to_string(), kind, at, sound)
+    })
 }
 
 // Is `new` what the list already shows, `age` seconds after `said` was delivered? A running timer
@@ -921,8 +935,11 @@ impl Account {
     }
 
     // Tap someone in the list: one of the fixed messages reaches their pill. Both must be shown.
-    pub async fn nudge(&self, to: &str, kind: i64) -> Result<(), Problem> {
-        if !valid_username(to) || !(0..NUDGE_KINDS).contains(&kind) {
+    pub async fn nudge(&self, to: &str, kind: i64, sound: i64) -> Result<(), Problem> {
+        if !valid_username(to)
+            || !(0..NUDGE_KINDS).contains(&kind)
+            || !(0..NUDGE_SOUNDS).contains(&sound)
+        {
             return Err(Problem::plain("That did not work. Try again."));
         }
         if !self.shown() {
@@ -937,7 +954,7 @@ impl Account {
             .people_call(
                 reqwest::Method::POST,
                 "people/nudge",
-                Some(json!({"to": to, "kind": kind})),
+                Some(json!({"to": to, "kind": kind, "sound": sound})),
                 &token,
             )
             .await
@@ -958,14 +975,14 @@ impl Account {
 
     // Was this person nudged since the last look? Only while shown (nobody can nudge someone hidden).
     // It reads this person's own view of the list.
-    pub async fn check_nudge(&self) -> Option<(String, i64)> {
+    pub async fn check_nudge(&self) -> Option<(String, i64, i64)> {
         let (me, seen) = {
             let i = self.inner.lock().unwrap();
             let s = i.saved.as_ref().filter(|s| s.show)?;
             (s.username.clone(), s.nudge_seen)
         };
         let list = self.people().await.ok()?;
-        let (from, kind, at) = new_nudge(&list, &me, seen)?;
+        let (from, kind, at, sound) = new_nudge(&list, &me, seen)?;
         {
             let mut i = self.inner.lock().unwrap();
             if let Some(s) = i.saved.as_mut() {
@@ -973,7 +990,7 @@ impl Account {
             }
         }
         self.persist();
-        Some((from, kind))
+        Some((from, kind, sound))
     }
 
     // The people this person may see: logged in, the service gives their own view (everyone shown to
@@ -1335,7 +1352,18 @@ mod tests {
         };
         assert_eq!(
             new_nudge(&list(9_990), "aqmal", 0),
-            Some(("sara_99".into(), 2, 9_990))
+            Some(("sara_99".into(), 2, 9_990, 0)) // no sound named (an older app): the default
+        );
+        // the sound the sender picked comes along; one this version does not know is the default
+        let with = |sound: Value| {
+            json!({"now": 10_000, "people": [
+            {"username": "Aqmal", "nudge": {"from": "sara_99", "at": 9_990, "kind": 1, "sound": sound}}]})
+        };
+        assert_eq!(new_nudge(&with(json!(4)), "Aqmal", 0).unwrap().3, 4);
+        assert_eq!(new_nudge(&with(json!(99)), "Aqmal", 0).unwrap().3, 0);
+        assert_eq!(
+            new_nudge(&with(json!("tada.wav")), "Aqmal", 0).unwrap().3,
+            0
         );
         assert_eq!(new_nudge(&list(9_990), "Aqmal", 9_990), None); // already announced
         assert_eq!(new_nudge(&list(9_000), "Aqmal", 0), None); // old news: the computer was off

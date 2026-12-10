@@ -226,6 +226,10 @@ works the same without one.
   with me?", "You can do it!", "Take a break"). It shows on their pill for a few seconds with your
   username, with the system's notification sound. You must be shown (Selected or Anyone), and you
   can only nudge someone who is shown to you. There is no free text.
+  Under the messages you pick the **Sound** it arrives with: Default (the system's notification
+  sound), Ding, Chimes, Notify, Tada or Chord. Clicking one plays it, and it is remembered for your
+  next nudges. They are sounds that come with Windows; only the number of the sound is sent. Someone
+  on an older version hears the default sound.
 - **Account** on the People tab has **Log out** (it takes you off the list and makes this computer
   forget the account) and **Delete…** (removes the account for good).
 - **Change your username** in the same place: type the new one and press **Change**. It is what
