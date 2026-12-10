@@ -513,6 +513,30 @@ async fn share_now(handle: AppHandle, status: serde_json::Value) -> Result<(), S
     }
 }
 
+// A nudge arrived: a short system sound, so it is noticed without looking at the pill. It is the
+// system's own notification sound, so it follows the person's sound settings (silent if they are off).
+#[cfg(windows)]
+fn nudge_sound() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBeep(kind: u32) -> i32;
+    }
+    const MB_ICONASTERISK: u32 = 0x40; // the "Asterisk" sound; it plays on its own and returns at once
+    unsafe {
+        MessageBeep(MB_ICONASTERISK);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn nudge_sound() {
+    let _ = std::process::Command::new("/usr/bin/afplay")
+        .arg("/System/Library/Sounds/Glass.aiff")
+        .spawn();
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn nudge_sound() {}
+
 // MARK: account and People (optional)
 
 fn account_json(app: &App) -> serde_json::Value {
@@ -816,7 +840,8 @@ fn on_moved(window: &tauri::Window, pos: &PhysicalPosition<i32>) {
         return;
     };
     placement.anchor = Some((pos.x + size.width as i32 / 2, pos.y));
-    let _ = window.emit("moved", ()); // the page waits for the drag to settle before opening
+    // the page waits for the drag to settle before opening, and bends the shape with the movement
+    let _ = window.emit("moved", serde_json::json!({"x": pos.x, "y": pos.y}));
 }
 
 // Mouse down on the pill or the grip: the system moves the window with the mouse
@@ -1116,6 +1141,7 @@ pub fn run() {
                     loop {
                         tokio::time::sleep(Duration::from_secs(20)).await;
                         if let Some((from, kind)) = account.check_nudge().await {
+                            nudge_sound();
                             let _ = handle
                                 .emit("nudge", serde_json::json!({"from": from, "kind": kind}));
                         }

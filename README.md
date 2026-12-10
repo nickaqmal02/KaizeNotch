@@ -192,7 +192,7 @@ works the same without one.
   page). Switching it off removes you from the list.
 - **Nudge**: click someone in the list and pick one of four short messages ("Study, study!", "Focus
   with me?", "You can do it!", "Take a break"). It shows on their pill for a few seconds with your
-  username. Both of you must have Show me on, and there is no free text.
+  username, with the system's notification sound. Both of you must have Show me on, and there is no free text.
 - **Account** on the People tab has **Log out** (it takes you off the list and makes this computer
   forget the account) and **Delete…** (removes the account for good).
 
