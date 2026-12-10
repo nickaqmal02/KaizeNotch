@@ -11,7 +11,7 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 // ---------- state ----------
-let S = { subjects: [], categories: [], todayMinutes: {}, todayDone: [], prayer: null };
+let S = { subjects: [], categories: [], todayMinutes: {}, todayDone: [], prayer: null, autostart: { available: false } };
 const ui = {
   open: false, tab: "academic",
   adding: false, newName: "",
@@ -21,6 +21,7 @@ const ui = {
   flash: null, problem: "",
   sharing: false, quitting: false,
   praying: false, pray: {}, prayProblem: "",
+  startup: false, startupProblem: "",   // the start-with-Windows form (power button, top right)
 };
 let share = { available: false, state: "off" };   // from Rust: state off | working | on, url, updated, error
 let run = null;    // { name, detail, category, planned, startedAt, endAt, remaining, paused }
@@ -50,6 +51,7 @@ const ICON = {
   chart: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13V8.5M8 13V3M13 13V6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   bell: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8a4 4 0 0 0-4 4v2.6L2.8 11h10.4L12 8.4V5.8a4 4 0 0 0-4-4zM6.5 12.5a1.5 1.5 0 0 0 3 0" fill="currentColor"/></svg>',
   close: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  power: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8v5.4M4.7 4A5.2 5.2 0 1 0 11.3 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
 };
 
 // One small picture per category (the names come with the categories: book, walk, moon, drop, star...)
@@ -269,7 +271,7 @@ setInterval(() => {
 }, 250);
 
 // ---------- edits ----------
-function typing() { return ui.adding || ui.addingCat || ui.editing !== null || ui.sharing || ui.quitting || ui.praying; }
+function typing() { return ui.adding || ui.addingCat || ui.editing !== null || ui.sharing || ui.quitting || ui.praying || ui.startup; }
 
 async function saveSubjects(list) {
   S = await call("save_subjects", { subjects: list });
@@ -313,7 +315,7 @@ async function saveEdit() {
   await saveSubjects(list);
 }
 
-function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.catProblem = ""; ui.prayProblem = ""; render(); }
+function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.startup = false; ui.catProblem = ""; ui.prayProblem = ""; ui.startupProblem = ""; render(); }
 
 async function removeSubject(name) {
   ui.editing = null;
@@ -479,6 +481,7 @@ function tabsHTML() {
     return `<button class="tab ${on ? "on" : ""}" style="--c:${esc(c.color)}" data-act="tab" data-key="${esc(c.key)}"><span class="swatch">${catIcon(c.key)}</span>${esc(c.label)}${x}</button>`;
   }).join("");
   return `<div class="toprow"><span class="grip" data-drag title="Drag to move · double-click to put it back at the top centre">⠿</span><div class="tabs">${tabs}<button class="tab add" data-act="addcat" title="Add a category">${ICON.plus}</button></div>
+    ${S.autostart && S.autostart.available ? `<button class="quit power${S.autostart.enabled ? " on" : ""}" data-act="startup" title="${esc(S.autostart.label)}: ${S.autostart.enabled ? "on" : "off"}">${ICON.power}</button>` : ""}
     <button class="quit" data-act="askquit" title="Quit KaizeNotch">${ICON.close}</button></div>`;
 }
 
@@ -565,7 +568,40 @@ async function savePrayer() {
   render();
 }
 
+// Start with Windows: the switch (opened with the power button)
+function startupFormHTML() {
+  const A = S.autostart;
+  return `<div class="form">
+    <label class="row toggle"><span>Startup</span><input type="checkbox" id="autoOn" ${A.enabled ? "checked" : ""}> ${esc(A.label)}</label>
+    <div class="row"><span></span><span style="color:var(--muted)">KaizeNotch opens by itself, quietly, when you sign in. Nothing is sent anywhere. It is only for you: other people on this computer are not affected.</span></div>
+    ${ui.startupProblem ? `<div class="problem">${esc(ui.startupProblem)}</div>` : ""}
+    <div class="actions"><button class="pillbtn" data-act="cancel">Close</button></div>
+  </div>`;
+}
+
+// The one-time question, shown until it is answered (never switched on without a Yes)
+function startupOfferHTML() {
+  return `<div class="form offer">
+    <div class="row"><span>Startup</span><span>Open KaizeNotch when ${esc(S.autostart.when)}?</span></div>
+    <div class="row"><span></span><span style="color:var(--muted)">You can change this any time with the power button at the top.</span></div>
+    ${ui.startupProblem ? `<div class="problem">${esc(ui.startupProblem)}</div>` : ""}
+    <div class="actions"><button class="pillbtn" data-act="autolater">Not now</button><button class="pillbtn primary" data-act="autoyes">Yes</button></div>
+  </div>`;
+}
+
+async function setStartup(on) {
+  try {
+    S = await invoke("set_autostart", { on });
+    ui.startupProblem = "";
+  } catch (err) {
+    ui.startupProblem = String(err);
+    try { S = await invoke("get_state"); } catch (_) { /* keep what is shown */ }
+  }
+  render();
+}
+
 function formHTML() {
+  if (ui.startup) return startupFormHTML();
   if (ui.praying) return prayerFormHTML();
   if (ui.quitting) {
     return `<div class="form">
@@ -603,6 +639,7 @@ function formHTML() {
       <div class="actions"><button class="pillbtn" data-act="cancelchoose">Cancel</button></div>
     </div>`;
   }
+  if (S.autostart && S.autostart.ask) return startupOfferHTML();
   return "";
 }
 
@@ -633,7 +670,7 @@ function renderPanel() {
   }
   // forms and the status row animate in only when they are new, not on every redraw
   const form = document.querySelector("#panel .form"), status = document.querySelector("#panel .status");
-  const formKind = ui.praying ? "pray" : ui.quitting ? "quit" : ui.sharing ? "share" : ui.addingCat ? "cat" : ui.editing !== null ? "edit" : ui.choosing ? "choose:" + ui.choosing.name : "";
+  const formKind = ui.startup ? "startup" : ui.praying ? "pray" : ui.quitting ? "quit" : ui.sharing ? "share" : ui.addingCat ? "cat" : ui.editing !== null ? "edit" : ui.choosing ? "choose:" + ui.choosing.name : S.autostart && S.autostart.ask ? "offer" : "";
   const statusKind = run ? "run:" + run.name : rest ? "rest" : lastPray;
   if (form && formKind !== lastForm) form.classList.add("enter");
   if (status && statusKind !== lastStatus) status.classList.add("enter");
@@ -874,6 +911,12 @@ document.addEventListener("click", async (ev) => {
     case "praystart": { const r = reminder(); if (r && r.hit) { prayDismissed = r.key; start(r.hit.s, r.hit.option); } break; }
     case "praytick": { const r = reminder(); if (r && r.hit) await checkIn(r.hit.s, r.hit.option); break; }
     case "praydismiss": { const r = reminder(); if (r) prayDismissed = r.key; render(); break; }
+    case "startup": cancelEdit(); ui.startup = true; render(); break;
+    case "autoyes": await setStartup(true); break;
+    case "autolater":
+      try { S = await invoke("dismiss_autostart_offer"); } catch (_) { /* asked again next time */ }
+      render();
+      break;
     case "report": invoke("open_report"); break;
     case "update": invoke("open_update"); break;
     case "checkupdate": {
@@ -951,6 +994,7 @@ document.addEventListener("change", async (ev) => {
     render();
   }
   if (ev.target.id === "editHabit") ui.edit.isHabit = ev.target.checked;
+  if (ev.target.id === "autoOn") await setStartup(ev.target.checked);
 });
 document.addEventListener("keydown", async (ev) => {
   const id = ev.target.id;
@@ -1042,6 +1086,8 @@ listen("glass", (e) => setGlass(e.payload));
 const setDocked = (d) => $("#notch").classList.toggle("docked", !!d);
 listen("docked", (e) => setDocked(e.payload));
 invoke("is_docked").then(setDocked).catch(() => {});
+// Start with Windows was changed in the tray menu: the panel picks it up
+listen("autostart", () => refreshState());
 
 // ---------- go ----------
 (async () => {

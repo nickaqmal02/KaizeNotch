@@ -618,3 +618,9 @@ input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
 .foot .chip { padding: 4px 10px; }
 .foot .ver { padding: 4px 8px; }
 .foot .update { padding: 4px 10px; }
+
+/* Start with Windows: the power button next to the quit button, and its one-time offer */
+.power.on { color: var(--green); }
+.power:hover { background: var(--green); color: #07130a; transform: scale(1.15); }
+.power svg { width: 13px; height: 13px; }
+.form.offer { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 45%, transparent); }
