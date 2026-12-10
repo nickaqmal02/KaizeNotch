@@ -42,6 +42,17 @@ pub fn allowed_api(url: &str) -> bool {
     rest.is_empty() || rest.starts_with('/') || rest.starts_with(':')
 }
 
+// The saved link is opened in the browser and copied for other people, and share.json is a plain file
+// that another program could have changed. So only a web address that ends in /r/<this share's id> is
+// ever handed on: never a file, a script or another program's own kind of address.
+pub fn allowed_link(url: &str, share_id: &str) -> bool {
+    !share_id.is_empty()
+        && share_id.chars().all(|c| c.is_ascii_alphanumeric())
+        && allowed_api(url)
+        && url.chars().all(|c| c.is_ascii_graphic())
+        && url.ends_with(&format!("/r/{share_id}"))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Saved {
@@ -133,6 +144,7 @@ impl Share {
         let saved: Option<Saved> = std::fs::read_to_string(folder.join("share.json"))
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
+            .filter(|s: &Saved| allowed_link(&s.url, &s.share_id))
             .filter(|s: &Saved| {
                 keyring_entry(&s.share_id)
                     .and_then(|e| e.get_password().ok())
@@ -277,6 +289,9 @@ impl Share {
             ) else {
                 return Err(ShareError::BadReply);
             };
+            if !allowed_link(url, id) {
+                return Err(ShareError::BadReply);
+            }
             keyring_entry(id)
                 .ok_or(ShareError::Keychain)?
                 .set_password(secret)
@@ -530,6 +545,24 @@ mod tests {
         assert!(!allowed_api("http://127.0.0.1.evil.com/"));
         assert!(!allowed_api("http://example.com/"));
         assert!(!allowed_api(""));
+    }
+
+    #[test]
+    fn a_saved_link_is_only_ever_a_report_page() {
+        assert!(allowed_link(
+            "https://d1d0bflw5rdpts.cloudfront.net/r/2aWLxrcDBtZH",
+            "2aWLxrcDBtZH"
+        ));
+        assert!(allowed_link("http://127.0.0.1:8787/r/abc123", "abc123"));
+        assert!(!allowed_link(
+            "file:///C:/Windows/System32/calc.exe",
+            "calc"
+        ));
+        assert!(!allowed_link("ms-msdt:/id x /r/abc123", "abc123"));
+        assert!(!allowed_link("http://example.com/r/abc123", "abc123"));
+        assert!(!allowed_link("https://example.com/r/other", "abc123"));
+        assert!(!allowed_link("https://example.com/r/abc 123", "abc 123"));
+        assert!(!allowed_link("https://example.com/r/", ""));
     }
 
     #[test]

@@ -44,7 +44,7 @@ It needs Windows 10 or 11. The installer fetches Microsoft's WebView2 runtime if
 | **Prayer times** (bottom of the panel) | Switch on a countdown to each prayer and pick your place (see below) |
 | **Share** (bottom of the panel) | Get a link to your report, copy it, or stop sharing |
 | **✕** (top right of the panel) | Quit KaizeNotch |
-| Tray icon | The same: Open My Report, Share My Report on the Web, Start at Login, Quit. **Transparent** switches the see-through background on or off |
+| Tray icon | The same: Open My Report, Share My Report on the Web, Start with Windows, Quit. **Transparent** switches the see-through background on or off |
 
 When a newer version is out, the bottom of the panel shows a green **Update v0.3.0 ↗** button and the
 pill carries a small green arrow. Press the version number at the bottom of the panel to check at any time. To update:
@@ -53,6 +53,19 @@ download and run the new installer. Opening KaizeNotch twice keeps the one alrea
 
 The four built-in tabs are Academic, Health, Soul and Personal. Academic activities share one
 "Study" habit; every other activity is its own habit unless you turn that off.
+
+## The report
+
+**Report** at the bottom of the panel opens your report in the browser: Habits, Summary, Activities and
+Sessions. At the top right of the page you can choose how it looks; your browser remembers the choice.
+
+- **Style**: **Kaizen** (glass cards and colour) or **Notion** (a clean page with a cover, like a Notion workspace).
+- **Theme**: Auto (follows your device), Light or Dark.
+- **New quote** on the Habits tab fetches another quote from a free quotes service
+  (`api.quotable.kurokeita.dev`). Nothing is asked until you press it; with no internet it picks from a
+  short built-in list.
+- **Activity map**: **Play** shows the map forming again, with sparks as each dot joins; the menu beside
+  it sets how fast (Slow, Gentle, Normal, Fast).
 
 ## Prayer times (off until you turn them on)
 
@@ -68,6 +81,25 @@ type the latitude and longitude) and the method used where you live.
 - The times are worked out on your computer from the place and the date. Nothing is sent anywhere.
   They can differ from your mosque's timetable by a few minutes.
 
+## Start with Windows (off until you say yes)
+
+KaizeNotch can open by itself when you sign in to Windows. It never switches this on without asking:
+
+- The first time you open the panel it asks **Open KaizeNotch when Windows starts?** Choose **Yes** or
+  **Not now**. It asks once; your answer is kept in `autostart.json`. If you had already ticked
+  **Start at Login** in the tray menu of an earlier version, it does not ask.
+- The **power button** at the top right of the panel (next to ✕) opens the switch **Start with Windows**
+  at any time. It is green when it is on. The tray icon menu has the same switch.
+- What it does: it adds one value, `KaizeNotch`, to your own `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`,
+  with the full path to the program in quotes. No administrator rights are needed and other users of the
+  computer are not affected. Windows' own **Settings → Apps → Startup** and Task Manager's **Startup apps** list it and can
+  switch it off too; the switch in KaizeNotch then shows off.
+- If you move the program (a portable folder) or Scoop removes an old version, KaizeNotch fixes the entry the next
+  time you start it by hand. It never creates the entry when the switch is off.
+- Starting it by hand while it is already running does nothing but make the pill wave: only one copy runs.
+- Uninstalling: switch **Start with Windows** off first. The installer may leave the entry behind; if it does,
+  remove the `KaizeNotch` value in Task Manager → Startup apps (or Settings → Apps → Startup).
+
 ## Your data
 
 Everything stays on your computer, in plain files:
@@ -79,7 +111,7 @@ Everything stays on your computer, in plain files:
 
 `subjects.json` (activities), `categories.json` (your tabs), `study_sessions.csv` (one row per
 session), `report.html` (the report, rebuilt after every session), `window.json` (where you dragged the pill)
-and `prayer.json` (your place and method for prayer times).
+`prayer.json` (your place and method for prayer times) and `autostart.json` (whether you were asked about starting with Windows).
 
 The only thing the app does on the internet without being asked is a check, at start and every six
 hours, of where GitHub's "latest release" points. Nothing about you is sent.
@@ -129,6 +161,7 @@ Environment variables for testing: `KAIZENOTCH_DATA` (another data folder), `KAI
 | Report | `src-tauri/src/report.rs` | Builds the report data (same output as StudyNotch) |
 | Share | `src-tauri/src/share.rs` | Register, upload and stop, with the secret in the credential store |
 | App | `src-tauri/src/lib.rs` | Window placement, hover, tray menu, commands for the page |
+| Start with Windows | `src-tauri/src/autostart.rs` | The Run-key entry (quoted path, per user), repair at start, the one-time question |
 
 Built with [Tauri 2](https://tauri.app): Rust underneath, the system web view for the interface.
 The report template (`src-tauri/assets/report_template.html`) is a copy of

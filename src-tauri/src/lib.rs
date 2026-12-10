@@ -3,6 +3,7 @@
 // report, sharing and quit. The timer itself runs in the page (ui/app.js); Rust owns the files, the
 // report, sharing, the window and the tray.
 
+pub mod autostart;
 pub mod prayer;
 pub mod report;
 pub mod share;
@@ -19,7 +20,6 @@ use store::{CustomCategory, NewSession, Store, Subject};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewWindow};
-use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -39,6 +39,8 @@ pub struct App {
     share: Option<Arc<Share>>,
     placement: Mutex<Placement>,
     glass: Mutex<bool>, // see-through background (tray menu > Transparent); kept in settings.json
+    autostart: Option<autostart::Autostart>, // None when the system cannot say where the program is
+    autostart_choice: Mutex<autostart::Choice>, // has the owner decided yet (autostart.json)
 }
 
 fn load_glass(folder: &std::path::Path) -> bool {
@@ -129,6 +131,18 @@ struct State {
     version: &'static str,
     transparent: bool,
     prayer: prayer::View,
+    autostart: AutostartView,
+}
+
+// Start with Windows, as the page shows it. `enabled` is read from the system each time.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutostartView {
+    available: bool,
+    enabled: bool,
+    ask: bool, // show the one-time offer
+    label: &'static str,
+    when: &'static str, // the end of the question: "Open KaizeNotch when ...?"
 }
 
 fn built_in_categories() -> Vec<CategoryView> {
@@ -168,6 +182,42 @@ fn state_of(app: &App) -> State {
         version: env!("CARGO_PKG_VERSION"),
         transparent: *app.glass.lock().unwrap(),
         prayer: prayer::view(&app.folder, Local::now()),
+        autostart: autostart_view(app),
+    }
+}
+
+fn autostart_view(app: &App) -> AutostartView {
+    let enabled = app.autostart.as_ref().is_some_and(|a| a.is_enabled());
+    let asked = app.autostart_choice.lock().unwrap().asked;
+    AutostartView {
+        available: app.autostart.is_some(),
+        enabled,
+        ask: app.autostart.is_some() && autostart::should_ask(asked, enabled),
+        label: autostart::label(),
+        when: autostart::when(),
+    }
+}
+
+// The owner has decided (a switch, an answer to the offer): the offer is not shown again
+fn remember_autostart_answer(app: &App) {
+    let mut choice = app.autostart_choice.lock().unwrap();
+    if !choice.asked {
+        choice.asked = true;
+        let _ = choice.save(&app.folder);
+    }
+}
+
+// Switch it on or off (the page and the tray menu both come here). Off never creates anything.
+fn apply_autostart(app: &App, on: bool) -> Result<(), String> {
+    let a = app
+        .autostart
+        .as_ref()
+        .ok_or("Not available on this computer")?;
+    remember_autostart_answer(app);
+    if on {
+        a.enable()
+    } else {
+        a.disable()
     }
 }
 
@@ -308,6 +358,22 @@ fn save_prayer(app: tauri::State<App>, settings: prayer::Settings) -> Result<Sta
         .save(&app.folder)
         .map_err(|e| e.to_string())?;
     Ok(state_of(&app))
+}
+
+// The switch in the panel
+#[tauri::command]
+fn set_autostart(handle: AppHandle, app: tauri::State<App>, on: bool) -> Result<State, String> {
+    let result = apply_autostart(&app, on);
+    refresh_tray(&handle);
+    result?;
+    Ok(state_of(&app))
+}
+
+// "Not now" on the first-run offer: nothing is switched on, and it is not asked again
+#[tauri::command]
+fn dismiss_autostart_offer(app: tauri::State<App>) -> State {
+    remember_autostart_answer(&app);
+    state_of(&app)
 }
 
 // The page asks for room for the panel (with its height) or just the pill. Answers with the height
@@ -708,15 +774,16 @@ fn tray_menu(handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         }
     }
     menu.append(&PredefinedMenuItem::separator(handle)?)?;
-    let at_login = handle.autolaunch().is_enabled().unwrap_or(false);
-    menu.append(&CheckMenuItem::with_id(
-        handle,
-        "autostart",
-        "Start at Login",
-        true,
-        at_login,
-        None::<&str>,
-    )?)?;
+    if let Some(a) = &app.autostart {
+        menu.append(&CheckMenuItem::with_id(
+            handle,
+            "autostart",
+            autostart::label(),
+            true,
+            a.is_enabled(),
+            None::<&str>,
+        )?)?;
+    }
     menu.append(&CheckMenuItem::with_id(
         handle,
         "glass",
@@ -761,13 +828,10 @@ fn on_tray_menu(handle: &AppHandle, id: &str) {
             }
         }
         "autostart" => {
-            let auto = handle.autolaunch();
-            let _ = if auto.is_enabled().unwrap_or(false) {
-                auto.disable()
-            } else {
-                auto.enable()
-            };
+            let on = !app.autostart.as_ref().is_some_and(|a| a.is_enabled());
+            let _ = apply_autostart(&app, on);
             refresh_tray(handle);
+            let _ = handle.emit("autostart", ()); // an open panel shows the new state
         }
         "glass" => {
             let on = {
@@ -812,13 +876,11 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
-        ))
         .manage(App {
             placement: Mutex::new(Placement::load(&folder)),
             glass: Mutex::new(load_glass(&folder)),
+            autostart: autostart::Autostart::new().ok(),
+            autostart_choice: Mutex::new(autostart::Choice::load(&folder)),
             folder,
             share,
         })
@@ -852,7 +914,9 @@ pub fn run() {
             share_set_live,
             share_set_sessions,
             save_prayer,
-            check_update
+            check_update,
+            set_autostart,
+            dismiss_autostart_offer
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -865,6 +929,14 @@ pub fn run() {
                 let _ = s.save_subjects(&s.load_subjects());
             }
             let _ = report::write_local(&s);
+            // Start with Windows: mend an entry that points at a program that moved; and someone who
+            // had it on before there was a question is counted as having answered it
+            if let Some(a) = &state.autostart {
+                a.repair();
+                if a.is_enabled() {
+                    remember_autostart_answer(&state);
+                }
+            }
 
             TrayIconBuilder::with_id(TRAY_ID)
                 .icon(app.default_window_icon().cloned().expect("bundle icon"))
