@@ -840,7 +840,8 @@ fn on_moved(window: &tauri::Window, pos: &PhysicalPosition<i32>) {
         return;
     };
     placement.anchor = Some((pos.x + size.width as i32 / 2, pos.y));
-    let _ = window.emit("moved", ()); // the page waits for the drag to settle before opening
+    // the page waits for the drag to settle before opening, and bends the shape with the movement
+    let _ = window.emit("moved", serde_json::json!({"x": pos.x, "y": pos.y}));
 }
 
 // Mouse down on the pill or the grip: the system moves the window with the mouse

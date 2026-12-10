@@ -1283,6 +1283,7 @@ document.addEventListener("mousedown", (ev) => {
     ev.preventDefault();
     if (ev.detail >= 2 && ev.target.closest("[data-drag]")) { invoke("reset_position"); return; }
     dragging = true;
+    jellyStart();
     $("#notch").classList.add("dragging");
     lastMoved = Date.now();
     clearTimeout(openTimer);
@@ -1293,6 +1294,7 @@ document.addEventListener("mousedown", (ev) => {
 // The drag is over when the mouse is seen again with no button held
 function dragDone() {
   dragging = false;
+  jelly.held = false;                     // let go: it springs back into shape
   $("#notch").classList.remove("dragging");
   invoke("drag_done");                    // near the top edge it docks
   setHover(hovering, undefined, undefined, true);
@@ -1303,7 +1305,62 @@ function dragEnded(ev) {
 }
 // Fallback if the page never sees the mouse again: the window has stopped moving for a while
 let lastMoved = 0;
-listen("moved", () => { lastMoved = Date.now(); });
+listen("moved", (e) => { lastMoved = Date.now(); if (e.payload && typeof e.payload.x === "number") jellyMoved(e.payload); });
+
+// ---------- a living shape while it is dragged ----------
+// Held, the shape is pinched a little smaller. Moving, it leans back against the movement and
+// stretches along it; the faster, the more. Let go, it springs back and wobbles to rest. All of it
+// stays inside the window (which is exactly the shape's size), so nothing is ever cut off.
+const jelly = { held: false, have: false, x: 0, y: 0, t: 0, vx: 0, vy: 0, raf: 0, last: 0,
+  skew: 0, skewV: 0, rot: 0, rotV: 0, sx: 1, sxV: 0, sy: 1, syV: 0 };
+const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
+function jellyStart() {
+  if (calm.matches) return;
+  jelly.held = true; jelly.have = false; jelly.vx = jelly.vy = 0;
+  if (!jelly.raf) { jelly.last = performance.now(); jelly.raf = requestAnimationFrame(jellyStep); }
+}
+// The window moved to x, y (screen pixels): how fast, in page pixels a second (smoothed)
+function jellyMoved(p) {
+  const now = performance.now();
+  if (jelly.have) {
+    const dt = Math.max(8, now - jelly.t) / 1000, k = 1 / (window.devicePixelRatio || 1);
+    jelly.vx += ((p.x - jelly.x) * k / dt - jelly.vx) * 0.45;
+    jelly.vy += ((p.y - jelly.y) * k / dt - jelly.vy) * 0.45;
+  }
+  jelly.x = p.x; jelly.y = p.y; jelly.t = now; jelly.have = true;
+}
+// Where the shape wants to be for this speed: [lean (deg), turn (deg), width, height]
+function jellyTarget(vx, vy, held, open) {
+  if (!held) return [0, 0, 1, 1];
+  const amount = open ? 0.2 : 1;            // the open panel is big: it only hints at it
+  const base = open ? 0.975 : 0.92;         // pinched while held (this is the room the stretch uses)
+  const speed = Math.hypot(vx, vy), along = Math.min(speed / 1600, 1);
+  const h = speed > 1 ? Math.abs(vx) / speed : 0, v = speed > 1 ? Math.abs(vy) / speed : 0;
+  const clamp = (n, lim) => Math.max(-lim, Math.min(lim, n));
+  return [clamp(-vx / 80, 13) * amount, clamp(vx / 1500, 0.8) * amount,
+    base * (1 + (0.08 * h - 0.05 * v) * along * amount), base * (1 + (0.10 * v - 0.07 * h) * along * amount)];
+}
+function jellyStep(now) {
+  const dt = Math.min(0.032, (now - jelly.last) / 1000);
+  jelly.last = now;
+  if (now - jelly.t > 70) { jelly.vx *= 0.8; jelly.vy *= 0.8; }     // the hand stopped: the lean eases off
+  const [skew, rot, sx, sy] = jellyTarget(jelly.vx, jelly.vy, jelly.held, ui.open);
+  // springs with little damping: they overshoot and wobble before they settle
+  const spring = (pos, vel, to, k, d) => { const a = (to - jelly[pos]) * k - jelly[vel] * d; jelly[vel] += a * dt; jelly[pos] += jelly[vel] * dt; };
+  spring("skew", "skewV", skew, 210, 11); spring("rot", "rotV", rot, 210, 11);
+  spring("sx", "sxV", sx, 260, 13); spring("sy", "syV", sy, 260, 13);
+  const body = $("#body");
+  const still = !jelly.held && Math.abs(jelly.skew) < 0.05 && Math.abs(jelly.skewV) < 0.5 && Math.abs(jelly.sx - 1) < 0.002 && Math.abs(jelly.sxV) < 0.02
+    && Math.abs(jelly.sy - 1) < 0.002 && Math.abs(jelly.syV) < 0.02;
+  if (still || calm.matches) {
+    body.style.transform = "";
+    Object.assign(jelly, { raf: 0, skew: 0, skewV: 0, rot: 0, rotV: 0, sx: 1, sxV: 0, sy: 1, syV: 0 });
+    return;
+  }
+  // never wider than the window; a little taller is fine (there is room below)
+  body.style.transform = `skewX(${jelly.skew.toFixed(2)}deg) rotate(${jelly.rot.toFixed(2)}deg) scale(${Math.min(jelly.sx, 1).toFixed(4)}, ${Math.min(jelly.sy, 1.06).toFixed(4)})`;
+  jelly.raf = requestAnimationFrame(jellyStep);
+}
 setInterval(() => {
   if (dragging && Date.now() - lastMoved > 900) dragDone();
 }, 300);
