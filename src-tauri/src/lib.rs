@@ -731,11 +731,46 @@ async fn people_list(handle: AppHandle) -> Result<serde_json::Value, String> {
     a.people().await.map_err(|p| p.text)
 }
 
-// A tap on someone in the list: one of the fixed messages, by number
+// A tap on someone in the list: one of the fixed messages, by number, or (to someone who allows it)
+// own words and an own sound
 #[tauri::command]
-async fn people_nudge(handle: AppHandle, to: String, kind: i64, sound: i64) -> Result<(), String> {
+async fn people_nudge(
+    handle: AppHandle,
+    to: String,
+    kind: i64,
+    sound: i64,
+    text: Option<String>,
+    voice: Option<bool>,
+) -> Result<(), String> {
     let a = the_account(&handle)?;
-    a.nudge(&to, kind, sound).await.map_err(|p| p.text)
+    a.nudge(
+        &to,
+        kind,
+        sound,
+        text.as_deref().unwrap_or(""),
+        voice.unwrap_or(false),
+    )
+    .await
+    .map_err(|p| p.text)
+}
+
+// This person's own nudge sound: a new one (base64 WAV, made by the page), or none
+#[tauri::command]
+async fn account_voice(
+    handle: AppHandle,
+    wav: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let a = the_account(&handle)?;
+    a.set_voice(wav.as_deref()).await.map_err(|p| p.text)?;
+    Ok(a.view())
+}
+
+// May people send this person their own words and sounds?
+#[tauri::command]
+async fn account_custom(handle: AppHandle, on: bool) -> Result<serde_json::Value, String> {
+    let a = the_account(&handle)?;
+    a.set_custom(on).await.map_err(|p| p.text)?;
+    Ok(a.view())
 }
 
 #[tauri::command]
@@ -1190,6 +1225,8 @@ pub fn run() {
             account_audience,
             account_rename,
             account_detail,
+            account_voice,
+            account_custom,
             speed_page_ready,
             people_list,
             people_nudge,
@@ -1232,16 +1269,27 @@ pub fn run() {
             speed::since(&state.folder, "start setup", state.started, true);
             window.show()?;
             watch_hover(window);
+            speed::watch(state.folder.clone());
             // someone who is shown in the People list can be nudged: look every so often, tell the pill
             if let Some(account) = state.account.clone() {
                 let handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     loop {
                         tokio::time::sleep(Duration::from_secs(20)).await;
-                        if let Some((from, kind, sound)) = account.check_nudge().await {
-                            nudge_sound(sound);
-                            let _ = handle
-                                .emit("nudge", serde_json::json!({"from": from, "kind": kind}));
+                        if let Some(n) = account.check_nudge().await {
+                            // their own sound is played by the page; without one, a system sound here
+                            let wav = if n.voice {
+                                account.nudge_voice().await
+                            } else {
+                                None
+                            };
+                            if wav.is_none() {
+                                nudge_sound(n.sound);
+                            }
+                            let _ = handle.emit(
+                                "nudge",
+                                serde_json::json!({"from": n.from, "kind": n.kind, "text": n.text, "wav": wav}),
+                            );
                         }
                     }
                 });
