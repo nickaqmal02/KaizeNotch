@@ -135,9 +135,52 @@ pub fn clean_allow(names: &[String], me: &str) -> Option<Vec<String>> {
 pub const NUDGE_SOUND_NAMES: [&str; 6] = ["Default", "Ding", "Chimes", "Notify", "Tada", "Chord"];
 pub const NUDGE_SOUNDS: i64 = NUDGE_SOUND_NAMES.len() as i64;
 
-// The nudge on this person's own row that has not been announced yet: (from, kind, sent at, sound).
-// `list` is the public list as the server gives it; `seen` is when the last announced one was sent.
-pub fn new_nudge(list: &Value, me: &str, seen: i64) -> Option<(String, i64, i64, i64)> {
+// A nudge to announce. `text`: the sender's own words, in place of the fixed message; `voice`: they
+// sent their own sound with it (only someone who allows those ever gets them).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Nudge {
+    pub from: String,
+    pub kind: i64,
+    pub at: i64,
+    pub sound: i64,
+    pub text: String,
+    pub voice: bool,
+}
+
+pub const NUDGE_TEXT_MAX: usize = 60;
+// The sound the page makes of any file: WAV, mono, 16 bit, 16 kHz, 5 seconds at most (the service
+// takes nothing else)
+pub const VOICE_MAX: usize = 44 + 16_000 * 2 * 5;
+const VOICE_BASE64_MAX: usize = VOICE_MAX.div_ceil(3) * 4;
+
+// One line of plain text, cut to `max` characters
+pub fn one_line(text: &str, max: usize) -> String {
+    let plain: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    plain
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max)
+        .collect()
+}
+
+// Does this look like a sound in base64? (it is put in a data: address for the page to play)
+pub fn plausible_voice(wav: &str) -> bool {
+    // "UklGR" is how "RIFF" begins
+    wav.starts_with("UklGR")
+        && wav.len() <= VOICE_BASE64_MAX
+        && wav
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+}
+
+// The nudge on this person's own row that has not been announced yet.
+// `list` is the list as the server gives it; `seen` is when the last announced one was sent.
+pub fn new_nudge(list: &Value, me: &str, seen: i64) -> Option<Nudge> {
     let now = list["now"].as_i64()?;
     let row = list["people"].as_array()?.iter().find(|p| {
         p["username"]
@@ -150,19 +193,24 @@ pub fn new_nudge(list: &Value, me: &str, seen: i64) -> Option<(String, i64, i64,
         n["at"].as_i64()?,
         n["kind"].as_i64().unwrap_or(0),
     );
-    (at > seen
+    if !(at > seen
         && now - at < NUDGE_FRESH_SECS
         && valid_username(from)
         && (0..NUDGE_KINDS).contains(&kind))
-    .then(|| {
+    {
+        return None;
+    }
+    Some(Nudge {
+        from: from.to_string(),
+        kind,
+        at,
         // a sound this version does not know plays as the default one
-        let sound = n["sound"].as_i64().unwrap_or(0);
-        let sound = if (0..NUDGE_SOUNDS).contains(&sound) {
-            sound
-        } else {
-            0
-        };
-        (from.to_string(), kind, at, sound)
+        sound: n["sound"]
+            .as_i64()
+            .filter(|s| (0..NUDGE_SOUNDS).contains(s))
+            .unwrap_or(0),
+        text: one_line(n["text"].as_str().unwrap_or(""), NUDGE_TEXT_MAX),
+        voice: n["voice"].as_bool().unwrap_or(false),
     })
 }
 
@@ -260,6 +308,12 @@ struct Saved {
     // also show the activity's name in the list ("Personal · Eat"); off until the owner says so
     #[serde(default)]
     detail: bool,
+    // people may send this person their own words and sounds; off until the owner says so
+    #[serde(default)]
+    custom: bool,
+    // this person has a sound of their own at the service
+    #[serde(default)]
+    voice: bool,
     // when the newest nudge that was already announced was sent (the server's clock, seconds)
     #[serde(default)]
     nudge_seen: i64,
@@ -369,6 +423,7 @@ pub fn delete_key(service: &str, username: &str) {
 enum ApiError {
     SignedOut,
     NotShown,
+    Refused,
     Gone,
     TooSoon,
     Other,
@@ -414,7 +469,7 @@ impl Account {
             Some(s) => {
                 json!({"available": true, "signedIn": true, "username": s.username, "show": s.show,
                     "audience": if s.show { s.audience.as_str() } else { "private" }, "allow": s.allow,
-                    "detail": s.detail})
+                    "detail": s.detail, "custom": s.custom, "voice": s.voice})
             }
             None => {
                 json!({"available": true, "signedIn": false, "show": false, "audience": "private", "allow": []})
@@ -615,6 +670,8 @@ impl Account {
                 audience,
                 allow,
                 detail,
+                custom: me["custom"].as_bool().unwrap_or(false),
+                voice: me["voice"].as_bool().unwrap_or(false),
                 nudge_seen: 0,
             });
             i.access = Some((access.to_string(), expiry(auth)));
@@ -701,6 +758,10 @@ impl Account {
         let _ = self
             .people_call(reqwest::Method::DELETE, "people/name", None, &token)
             .await;
+        // ...and so is their own nudge sound
+        let _ = self
+            .people_call(reqwest::Method::DELETE, "people/voice", None, &token)
+            .await;
         self.signin("DeleteUser", json!({"AccessToken": token}))
             .await?;
         self.forget();
@@ -743,6 +804,7 @@ impl Account {
         match resp.status().as_u16() {
             200..=299 => Ok(resp.json().await.unwrap_or(Value::Null)),
             401 => Err(ApiError::SignedOut),
+            403 => Err(ApiError::Refused),
             404 => Err(ApiError::Gone),
             409 => Err(ApiError::NotShown),
             429 => Err(ApiError::TooSoon),
@@ -768,13 +830,13 @@ impl Account {
         if !AUDIENCES.contains(&audience) {
             return Err(Problem::plain("That did not work. Try again."));
         }
-        let me = self
+        let (me, custom) = self
             .inner
             .lock()
             .unwrap()
             .saved
             .as_ref()
-            .map(|s| s.username.clone())
+            .map(|s| (s.username.clone(), s.custom))
             .unwrap_or_default();
         let Some(allow) = clean_allow(allow, &me) else {
             return Err(Problem::plain(if allow.len() > ALLOW_MAX {
@@ -790,7 +852,7 @@ impl Account {
         let body = if private {
             json!({"show": false})
         } else {
-            json!({"show": true, "audience": audience, "allow": allow})
+            json!({"show": true, "audience": audience, "allow": allow, "custom": custom})
         };
         match self
             .people_call(reqwest::Method::PUT, "people/me", Some(body), &token)
@@ -904,7 +966,7 @@ impl Account {
                 self.inner.lock().unwrap().access = None;
                 return Err(Problem::plain("Log in again first."));
             }
-            Err(ApiError::Other) => return Err(Problem::new("network", "")),
+            Err(_) => return Err(Problem::new("network", "")),
         };
         let Some(name) = said["username"].as_str().filter(|u| valid_username(u)) else {
             return Err(Problem::new("", ""));
@@ -935,7 +997,15 @@ impl Account {
     }
 
     // Tap someone in the list: one of the fixed messages reaches their pill. Both must be shown.
-    pub async fn nudge(&self, to: &str, kind: i64, sound: i64) -> Result<(), Problem> {
+    // `text` (own words) and `voice` (own sound) only reach someone who allows them.
+    pub async fn nudge(
+        &self,
+        to: &str,
+        kind: i64,
+        sound: i64,
+        text: &str,
+        voice: bool,
+    ) -> Result<(), Problem> {
         if !valid_username(to)
             || !(0..NUDGE_KINDS).contains(&kind)
             || !(0..NUDGE_SOUNDS).contains(&sound)
@@ -950,16 +1020,22 @@ impl Account {
         let Some(token) = self.access().await else {
             return Err(Problem::plain("Log in again first."));
         };
+        let mut body = json!({"to": to, "kind": kind, "sound": sound});
+        let text = one_line(text, NUDGE_TEXT_MAX);
+        if !text.is_empty() {
+            body["text"] = json!(text);
+        }
+        if voice {
+            body["voice"] = json!(true);
+        }
         match self
-            .people_call(
-                reqwest::Method::POST,
-                "people/nudge",
-                Some(json!({"to": to, "kind": kind, "sound": sound})),
-                &token,
-            )
+            .people_call(reqwest::Method::POST, "people/nudge", Some(body), &token)
             .await
         {
             Ok(_) => Ok(()),
+            Err(ApiError::Refused) => Err(Problem::plain(
+                "They take only the fixed messages and sounds.",
+            )),
             Err(ApiError::TooSoon) => Err(Problem::plain("Give it a moment before the next one.")),
             Err(ApiError::NotShown) => Err(Problem::plain(
                 "Switch on “Who sees me” first, so they can see who it is from.",
@@ -975,22 +1051,96 @@ impl Account {
 
     // Was this person nudged since the last look? Only while shown (nobody can nudge someone hidden).
     // It reads this person's own view of the list.
-    pub async fn check_nudge(&self) -> Option<(String, i64, i64)> {
+    pub async fn check_nudge(&self) -> Option<Nudge> {
         let (me, seen) = {
             let i = self.inner.lock().unwrap();
             let s = i.saved.as_ref().filter(|s| s.show)?;
             (s.username.clone(), s.nudge_seen)
         };
         let list = self.people().await.ok()?;
-        let (from, kind, at, sound) = new_nudge(&list, &me, seen)?;
+        let nudge = new_nudge(&list, &me, seen)?;
         {
             let mut i = self.inner.lock().unwrap();
             if let Some(s) = i.saved.as_mut() {
-                s.nudge_seen = at;
+                s.nudge_seen = nudge.at;
             }
         }
         self.persist();
-        Some((from, kind, sound))
+        Some(nudge)
+    }
+
+    // The sound that came with the newest nudge, in base64. None: there is none (any more).
+    pub async fn nudge_voice(&self) -> Option<String> {
+        let token = self.access().await?;
+        let said = self
+            .people_call(reqwest::Method::GET, "people/voice", None, &token)
+            .await
+            .ok()?;
+        let wav = said["wav"].as_str()?;
+        plausible_voice(wav).then(|| wav.to_string())
+    }
+
+    // This person's own nudge sound: a new one (base64), or None to remove it
+    pub async fn set_voice(&self, wav: Option<&str>) -> Result<(), Problem> {
+        if wav.is_some_and(|w| !plausible_voice(w)) {
+            return Err(Problem::plain("That sound could not be used."));
+        }
+        let Some(token) = self.access().await else {
+            return Err(Problem::plain("Log in again first."));
+        };
+        let (method, body) = match wav {
+            Some(w) => (reqwest::Method::PUT, Some(json!({"wav": w}))),
+            None => (reqwest::Method::DELETE, None),
+        };
+        match self.people_call(method, "people/voice", body, &token).await {
+            Ok(_) => {
+                if let Some(s) = self.inner.lock().unwrap().saved.as_mut() {
+                    s.voice = wav.is_some();
+                }
+                self.persist();
+                Ok(())
+            }
+            Err(ApiError::TooSoon) => Err(Problem::plain(
+                "You just changed it. Wait a moment and try again.",
+            )),
+            Err(ApiError::Gone) => Err(Problem::plain(
+                "Own sounds are not available yet. Try again later.",
+            )),
+            Err(ApiError::SignedOut) => {
+                self.inner.lock().unwrap().access = None;
+                Err(Problem::plain("Log in again first."))
+            }
+            Err(_) => Err(Problem::new("network", "")),
+        }
+    }
+
+    // May people send this person their own words and sounds? While private it is only remembered
+    // (there is no row to say it on); it goes out with the next "who sees me".
+    pub async fn set_custom(&self, on: bool) -> Result<(), Problem> {
+        if self.shown() {
+            let Some(token) = self.access().await else {
+                return Err(Problem::plain("Log in again first."));
+            };
+            let said = self
+                .people_call(
+                    reqwest::Method::PUT,
+                    "people/me",
+                    Some(json!({"show": true, "custom": on})),
+                    &token,
+                )
+                .await
+                .map_err(|_| Problem::new("network", ""))?;
+            if said["custom"].as_bool() != Some(on) {
+                return Err(Problem::plain(
+                    "Own messages are not available yet. Try again later.",
+                ));
+            }
+        }
+        if let Some(s) = self.inner.lock().unwrap().saved.as_mut() {
+            s.custom = on;
+        }
+        self.persist();
+        Ok(())
     }
 
     // The people this person may see: logged in, the service gives their own view (everyone shown to
@@ -1344,6 +1494,16 @@ mod tests {
     }
 
     #[test]
+    fn only_something_like_a_sound_is_played() {
+        assert!(plausible_voice("UklGRiQAAABXQVZF"));
+        assert!(!plausible_voice("data:text/html,UklGR"));
+        assert!(!plausible_voice("UklGR\"><script>"));
+        assert!(!plausible_voice(
+            &("UklGR".to_string() + &"A".repeat(300_000))
+        ));
+    }
+
+    #[test]
     fn a_nudge_is_announced_once_and_only_while_fresh() {
         let list = |at: i64| {
             json!({"now": 10_000, "people": [
@@ -1352,17 +1512,31 @@ mod tests {
         };
         assert_eq!(
             new_nudge(&list(9_990), "aqmal", 0),
-            Some(("sara_99".into(), 2, 9_990, 0)) // no sound named (an older app): the default
+            Some(Nudge {
+                from: "sara_99".into(),
+                kind: 2,
+                at: 9_990,
+                sound: 0, // no sound named (an older app): the default
+                text: String::new(),
+                voice: false
+            })
         );
+        // own words are one short line; anything but `true` is no own sound
+        let own = json!({"now": 10_000, "people": [{"username": "Aqmal", "nudge":
+            {"from": "sara_99", "at": 9_990, "kind": 0, "text": format!(" jom\n study {}", "x".repeat(90)), "voice": true}}]});
+        let n = new_nudge(&own, "Aqmal", 0).unwrap();
+        assert!(n.text.starts_with("jom study x") && n.text.len() == NUDGE_TEXT_MAX && n.voice);
         // the sound the sender picked comes along; one this version does not know is the default
         let with = |sound: Value| {
             json!({"now": 10_000, "people": [
             {"username": "Aqmal", "nudge": {"from": "sara_99", "at": 9_990, "kind": 1, "sound": sound}}]})
         };
-        assert_eq!(new_nudge(&with(json!(4)), "Aqmal", 0).unwrap().3, 4);
-        assert_eq!(new_nudge(&with(json!(99)), "Aqmal", 0).unwrap().3, 0);
+        assert_eq!(new_nudge(&with(json!(4)), "Aqmal", 0).unwrap().sound, 4);
+        assert_eq!(new_nudge(&with(json!(99)), "Aqmal", 0).unwrap().sound, 0);
         assert_eq!(
-            new_nudge(&with(json!("tada.wav")), "Aqmal", 0).unwrap().3,
+            new_nudge(&with(json!("tada.wav")), "Aqmal", 0)
+                .unwrap()
+                .sound,
             0
         );
         assert_eq!(new_nudge(&list(9_990), "Aqmal", 9_990), None); // already announced

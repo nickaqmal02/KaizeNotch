@@ -126,6 +126,7 @@ To see whether the app is getting slower or faster, it writes how long things to
 starting up, drawing the page, writing the report, and each call to the sign-in service and the
 KaizeNotch service. One line holds the step's name, the milliseconds, the app version and whether
 the service was reached, for example `{"t":1796885919,"v":"0.3.7","os":"windows","what":"PUT people/now","ms":212,"ok":true}`.
+Every five minutes it also notes the memory and processor the app uses.
 No username, activity or address is in it, and the file is never sent anywhere. It stays under
 about half a megabyte (the older half is dropped). Set `KAIZENOTCH_SPEED=0` to switch it off.
 
@@ -225,11 +226,18 @@ works the same without one.
 - **Nudge**: click someone in the list and pick one of four short messages ("Study, study!", "Focus
   with me?", "You can do it!", "Take a break"). It shows on their pill for a few seconds with your
   username, with the system's notification sound. You must be shown (Selected or Anyone), and you
-  can only nudge someone who is shown to you. There is no free text.
+  can only nudge someone who is shown to you.
   Under the messages you pick the **Sound** it arrives with: Default (the system's notification
   sound), Ding, Chimes, Notify, Tada or Chord. Clicking one plays it, and it is remembered for your
   next nudges. They are sounds that come with Windows; only the number of the sound is sent. Someone
   on an older version hears the default sound.
+- **Your own message and voice**: tick **Let people send me their own messages and voices** under
+  Who sees me if you want to get them. It is off until you tick it. For people who ticked it, a box
+  to type your own message (60 characters) and **Upload voice…** appear under their name. Pick any
+  sound file (MP3, WAV, M4A); the first 5 seconds are used, and it plays on their computer when the
+  nudge arrives. Only the one you nudge sees the message or hears the voice. The app turns the file
+  into a plain short WAV on your computer before sending it. **×** removes your voice from the
+  service; logging out keeps it there, deleting your account removes it.
 - **Account** on the People tab has **Log out** (it takes you off the list and makes this computer
   forget the account) and **Delete…** (removes the account for good).
 - **Change your username** in the same place: type the new one and press **Change**. It is what

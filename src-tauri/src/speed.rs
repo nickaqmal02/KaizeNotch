@@ -2,15 +2,20 @@
 //
 // One JSON line per measurement in speed.jsonl, next to the data:
 //   {"t": 1765360000, "v": "0.3.7", "os": "windows", "what": "PUT people/now", "ms": 212, "ok": true}
-// Only the name of a step and milliseconds. Never a username, an activity, an address or a key. The
+// and, every five minutes, how much of the computer the app uses (itself and the web view it starts):
+//   {"t": 1765360000, "v": "0.3.8", "os": "windows", "what": "use", "mem": 148, "cpu": 0.4}
+// "mem" is in MB (added up over its processes, so memory they share counts more than once); "cpu" is
+// the average since the line before, in percent of one processor core.
+// Only the name of a step and these numbers. Never a username, an activity, an address or a key. The
 // file stays on this computer (nothing sends it anywhere); perf/speed.ipynb reads it. It is kept
 // small: when it passes MAX_BYTES the older half is dropped.
 // Switch it off with KAIZENOTCH_SPEED=0.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 pub const FILE: &str = "speed.jsonl";
 const MAX_BYTES: u64 = 512 * 1024;
@@ -49,8 +54,77 @@ fn off() -> bool {
     std::env::var("KAIZENOTCH_SPEED").is_ok_and(|v| v == "0")
 }
 
-// A problem writing the log is never a problem for the app: it is skipped
 pub fn record(folder: &Path, what: &str, ms: u64, ok: bool) {
+    let at = chrono::Utc::now().timestamp();
+    append(folder, &line(at, what, ms, ok));
+}
+
+pub fn use_line(at: i64, mem_mb: u64, cpu: f32) -> String {
+    let cpu = (f64::from(cpu) * 10.0).round() / 10.0;
+    serde_json::json!({"t": at, "v": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS,
+                       "what": "use", "mem": mem_mb, "cpu": cpu})
+    .to_string()
+}
+
+// `me` and everything it started, and what those started, from (process, its parent) pairs
+pub fn family(me: u32, pairs: &[(u32, Option<u32>)]) -> Vec<u32> {
+    let mut all = vec![me];
+    let mut next = 0;
+    while next < all.len() {
+        let parent = all[next];
+        for (pid, of) in pairs {
+            if *of == Some(parent) && !all.contains(pid) {
+                all.push(*pid);
+            }
+        }
+        next += 1;
+    }
+    all
+}
+
+const WATCH_EVERY: Duration = Duration::from_secs(300);
+
+// Memory in MB now, and processor use since the last call, of `me` and everything it started
+fn sample(system: &mut System, me: Pid) -> (u64, f32) {
+    let what = ProcessRefreshKind::nothing().with_memory().with_cpu();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
+    let pairs: Vec<_> = system
+        .processes()
+        .iter()
+        .filter(|(_, p)| p.thread_kind().is_none()) // Linux lists threads too
+        .map(|(pid, p)| (pid.as_u32(), p.parent().map(|x| x.as_u32())))
+        .collect();
+    let (mut bytes, mut cpu) = (0, 0.0);
+    for pid in family(me.as_u32(), &pairs) {
+        if let Some(p) = system.process(Pid::from_u32(pid)) {
+            bytes += p.memory();
+            cpu += p.cpu_usage();
+        }
+    }
+    (bytes / 1_048_576, cpu)
+}
+
+// Notes the app's memory and processor use every five minutes, in a thread of its own
+pub fn watch(folder: PathBuf) {
+    if off() {
+        return;
+    }
+    let Ok(me) = sysinfo::get_current_pid() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let mut system = System::new();
+        sample(&mut system, me); // where the first five minutes are measured from
+        loop {
+            std::thread::sleep(WATCH_EVERY);
+            let (mem, cpu) = sample(&mut system, me);
+            append(&folder, &use_line(chrono::Utc::now().timestamp(), mem, cpu));
+        }
+    });
+}
+
+// A problem writing the log is never a problem for the app: it is skipped
+fn append(folder: &Path, line: &str) {
     if off() {
         return;
     }
@@ -61,13 +135,12 @@ pub fn record(folder: &Path, what: &str, ms: u64, ok: bool) {
             let _ = crate::store::write_atomic(&path, newer_half(&text).as_bytes());
         }
     }
-    let at = chrono::Utc::now().timestamp();
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
     {
-        let _ = writeln!(f, "{}", line(at, what, ms, ok));
+        let _ = writeln!(f, "{line}");
     }
 }
 
@@ -90,6 +163,37 @@ mod tests {
         let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
         keys.sort();
         assert_eq!(keys, ["ms", "ok", "os", "t", "v", "what"]);
+    }
+
+    #[test]
+    fn the_use_is_added_up_over_the_app_and_what_it_started() {
+        let pairs = [
+            (1, None),
+            (10, Some(1)),
+            (11, Some(10)),
+            (12, Some(11)),
+            (20, Some(1)),
+            (10, Some(12)),
+        ];
+        let mut f = family(10, &pairs);
+        f.sort();
+        assert_eq!(f, [10, 11, 12]); // not 20 (a neighbour), and a loop in the list ends
+        let v: serde_json::Value = serde_json::from_str(&use_line(5, 148, 0.449)).unwrap();
+        assert_eq!(
+            (v["mem"].as_u64(), v["cpu"].as_f64()),
+            (Some(148), Some(0.4))
+        );
+    }
+
+    #[test]
+    fn the_system_says_how_much_this_program_uses() {
+        let (mut system, me) = (System::new(), sysinfo::get_current_pid().unwrap());
+        sample(&mut system, me);
+        let until = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < until {} // be busy, so there is something to see
+        let (mem, cpu) = sample(&mut system, me);
+        assert!(mem > 0 && mem < 10_000, "{mem} MB");
+        assert!(cpu > 5.0, "{cpu} %");
     }
 
     #[test]
