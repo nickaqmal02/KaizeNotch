@@ -11,6 +11,7 @@
 // small: when it passes MAX_BYTES the older half is dropped.
 // Switch it off with KAIZENOTCH_SPEED=0.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -84,24 +85,54 @@ pub fn family(me: u32, pairs: &[(u32, Option<u32>)]) -> Vec<u32> {
 
 const WATCH_EVERY: Duration = Duration::from_secs(300);
 
-// Memory in MB now, and processor use since the last call, of `me` and everything it started
-fn sample(system: &mut System, me: Pid) -> (u64, f32) {
-    let what = ProcessRefreshKind::nothing().with_memory().with_cpu();
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
-    let pairs: Vec<_> = system
-        .processes()
-        .iter()
-        .filter(|(_, p)| p.thread_kind().is_none()) // Linux lists threads too
-        .map(|(pid, p)| (pid.as_u32(), p.parent().map(|x| x.as_u32())))
-        .collect();
-    let (mut bytes, mut cpu) = (0, 0.0);
-    for pid in family(me.as_u32(), &pairs) {
-        if let Some(p) = system.process(Pid::from_u32(pid)) {
-            bytes += p.memory();
-            cpu += p.cpu_usage();
-        }
+// Adds up memory and processor time of `me` and everything it started. The processor time is each
+// process's own running total, compared with the last look (sysinfo's ready-made percentage is wrong
+// for the first stretch on Windows).
+struct Meter {
+    system: System,
+    me: Pid,
+    last: HashMap<u32, u64>, // process -> processor time so far, in milliseconds
+    at: Instant,
+}
+
+impl Meter {
+    fn new(me: Pid) -> Meter {
+        let mut meter = Meter {
+            system: System::new(),
+            me,
+            last: HashMap::new(),
+            at: Instant::now(),
+        };
+        meter.sample(); // where the first stretch is measured from
+        meter
     }
-    (bytes / 1_048_576, cpu)
+
+    // Memory in MB now, and processor use since the last call in percent of one core
+    fn sample(&mut self) -> (u64, f32) {
+        let what = ProcessRefreshKind::nothing().with_memory().with_cpu();
+        self.system
+            .refresh_processes_specifics(ProcessesToUpdate::All, true, what);
+        let pairs: Vec<_> = self
+            .system
+            .processes()
+            .iter()
+            .filter(|(_, p)| p.thread_kind().is_none()) // Linux lists threads too
+            .map(|(pid, p)| (pid.as_u32(), p.parent().map(|x| x.as_u32())))
+            .collect();
+        let (mut bytes, mut busy, mut now) = (0, 0, HashMap::new());
+        for pid in family(self.me.as_u32(), &pairs) {
+            if let Some(p) = self.system.process(Pid::from_u32(pid)) {
+                let time = p.accumulated_cpu_time();
+                bytes += p.memory();
+                busy += time.saturating_sub(self.last.get(&pid).copied().unwrap_or(0));
+                now.insert(pid, time);
+            }
+        }
+        let wall = self.at.elapsed().as_secs_f32() * 1000.0;
+        self.last = now;
+        self.at = Instant::now();
+        (bytes / 1_048_576, busy as f32 / wall.max(1.0) * 100.0)
+    }
 }
 
 // Notes the app's memory and processor use every five minutes, in a thread of its own
@@ -113,11 +144,10 @@ pub fn watch(folder: PathBuf) {
         return;
     };
     std::thread::spawn(move || {
-        let mut system = System::new();
-        sample(&mut system, me); // where the first five minutes are measured from
+        let mut meter = Meter::new(me);
         loop {
             std::thread::sleep(WATCH_EVERY);
-            let (mem, cpu) = sample(&mut system, me);
+            let (mem, cpu) = meter.sample();
             append(&folder, &use_line(chrono::Utc::now().timestamp(), mem, cpu));
         }
     });
@@ -187,13 +217,12 @@ mod tests {
 
     #[test]
     fn the_system_says_how_much_this_program_uses() {
-        let (mut system, me) = (System::new(), sysinfo::get_current_pid().unwrap());
-        sample(&mut system, me);
+        let mut meter = Meter::new(sysinfo::get_current_pid().unwrap());
         let until = Instant::now() + Duration::from_millis(400);
         while Instant::now() < until {} // be busy, so there is something to see
-        let (mem, cpu) = sample(&mut system, me);
+        let (mem, cpu) = meter.sample();
         assert!(mem > 0 && mem < 10_000, "{mem} MB");
-        assert!(cpu > 5.0, "{cpu} %");
+        assert!(cpu > 5.0 && cpu < 5000.0, "{cpu} %");
     }
 
     #[test]
