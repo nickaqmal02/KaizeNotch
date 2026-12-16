@@ -1,6 +1,6 @@
 [package]
 name = "kaizenotch"
-version = "0.3.7"
+version = "0.3.8"
 description = "Pomodoro timer and habit tracker that sits at the top of your screen"
 authors = ["Nik Abdul Aqmal Bin Zunaidi"]
 license = "MIT"
@@ -30,6 +30,7 @@ sha2 = "0.10"
 dirs = "6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+sysinfo = { version = "0.36.1", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"

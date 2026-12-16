@@ -276,7 +276,7 @@ setInterval(() => {
 }, 250);
 
 // ---------- edits ----------
-function typing() { return ui.adding || ui.addingCat || ui.editing !== null || ui.sharing || ui.quitting || ui.praying || ui.startup || ui.people; }
+function typing() { return ui.picking || writingNudge() || ui.adding || ui.addingCat || ui.editing !== null || ui.sharing || ui.quitting || ui.praying || ui.startup || ui.people; }
 
 async function saveSubjects(list) {
   S = await call("save_subjects", { subjects: list });
@@ -320,7 +320,7 @@ async function saveEdit() {
   await saveSubjects(list);
 }
 
-function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.startup = false; ui.people = false; ui.acct.password = ""; ui.acct.sure = false; ui.acct.newName = null; ui.catProblem = ""; ui.prayProblem = ""; ui.startupProblem = ""; render(); }
+function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.startup = false; ui.people = false; ui.nudgeTo = null; ui.nudgeText = ""; ui.picking = false; ui.acct.password = ""; ui.acct.sure = false; ui.acct.newName = null; ui.catProblem = ""; ui.prayProblem = ""; ui.startupProblem = ""; render(); }
 
 async function removeSubject(name) {
   ui.editing = null;
@@ -376,7 +376,7 @@ function renderPill() {
   if (nudge) {
     // someone tapped you in the People list: their name and their words, for a few seconds, over anything else
     kind = "nudge:" + nudge.from + nudge.at;
-    html = oval("subj", `<span class="ic">${ICON.bell}</span><span class="name">${esc(nudge.from)}</span>`, "var(--blue)") + oval("say", esc(NUDGES[nudge.kind] || NUDGES[0]), "var(--blue)");
+    html = oval("subj", `<span class="ic">${ICON.bell}</span><span class="name">${esc(nudge.from)}</span>`, "var(--blue)") + oval("say", `<span class="name" title="${esc(nudge.text)}">${esc(nudge.text || NUDGES[nudge.kind] || NUDGES[0])}</span>`, "var(--blue)");
   } else if (run) {
     const c = accent(run.name);
     kind = "run:" + run.name + "|" + (run.detail || "") + (run.paused ? "|paused" : "") + (rem ? "|pray:" + rem.phase : "");
@@ -614,12 +614,78 @@ async function setStartup(on) {
 }
 
 // ---------- account and People (optional) ----------
-// A nudge is one of these, by number (the server takes only the number: nobody can send their own words)
+// A nudge is one of these, by number. To someone who allows it ("custom" on their row), also the
+// sender's own words (one line of NUDGE_TEXT_MAX) and own sound.
 const NUDGES = ["Study, study!", "Focus with me?", "You can do it!", "Take a break"];
 // ...and comes with one of these sounds, also by number (the same order as NUDGE_SOUND_NAMES in
 // account.rs). The sender picks; the choice is remembered on this computer.
 const NUDGE_SOUNDS = ["Default", "Ding", "Chimes", "Notify", "Tada", "Chord"];
 const NOTE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5v8.1A2.4 2.4 0 1 0 7.5 13V5.6l5-1.2v4.7A2.4 2.4 0 1 0 14 11.5V1z" fill="currentColor"/></svg>';
+const NUDGE_TEXT_MAX = 60;
+const writingNudge = () => document.activeElement && document.activeElement.id === "nudgeText" && document.hasFocus();
+// "My voice": chosen instead of one of the sounds above. A copy stays here, to play before sending.
+const myVoice = () => localStorage.getItem("myVoice") || "";
+const useVoice = (p) => !!(p && p.custom && account.voice && localStorage.getItem("nudgeVoice") === "1");
+const forgetVoice = () => { localStorage.removeItem("myVoice"); localStorage.removeItem("nudgeVoice"); };
+let playing = null;
+function playWav(wav) {
+  if (typeof wav !== "string" || !/^UklGR[A-Za-z0-9+/=]+$/.test(wav)) return Promise.reject(new Error("not a sound"));
+  if (playing) playing.pause();
+  playing = new Audio("data:audio/wav;base64," + wav);
+  return playing.play();
+}
+// Any sound file the web view can read becomes the one kind the service takes: the first 5 seconds,
+// mono, 16 kHz, as loud as a normal sound at most. Returns it as base64 WAV.
+const VOICE_RATE = 16000, VOICE_SECONDS = 5;
+async function toVoice(file) {
+  if (file.size > 30 * 1024 * 1024) throw "That file is too big. Pick one under 30 MB.";
+  const bad = "That file could not be read as a sound. Try an MP3 or WAV.";
+  const ctx = new AudioContext();
+  let buf;
+  try { buf = await ctx.decodeAudioData(await file.arrayBuffer()); } catch (_) { throw bad; } finally { ctx.close(); }
+  const length = Math.floor(Math.min(VOICE_SECONDS, buf.duration) * VOICE_RATE);
+  if (length < VOICE_RATE / 10) throw "That sound is too short.";
+  const off = new OfflineAudioContext(1, length, VOICE_RATE), src = off.createBufferSource();
+  src.buffer = buf; src.connect(off.destination); src.start();
+  const d = (await off.startRendering()).getChannelData(0);
+  let peak = 0;
+  for (const x of d) peak = Math.max(peak, Math.abs(x));
+  if (peak < 0.001) throw "That sound is silent.";
+  const gain = Math.min(0.8 / peak, 4), fade = VOICE_RATE * 0.04;
+  const bytes = new Uint8Array(44 + length * 2), v = new DataView(bytes.buffer);
+  const word = (at, t) => { for (let i = 0; i < 4; i++) bytes[at + i] = t.charCodeAt(i); };
+  word(0, "RIFF"); v.setUint32(4, 36 + length * 2, true); word(8, "WAVE"); word(12, "fmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, VOICE_RATE, true); v.setUint32(28, VOICE_RATE * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); word(36, "data"); v.setUint32(40, length * 2, true);
+  for (let i = 0; i < length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, d[i] * gain * Math.min(1, (length - i) / fade))) * 32767, true);
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(text);
+}
+async function saveVoice(wav) {
+  await acct(async () => {
+    account = await invoke("account_voice", { wav });
+    localStorage.setItem("myVoice", wav); localStorage.setItem("nudgeVoice", "1");
+    playWav(wav).catch(() => {});
+    flash("Your voice is saved. It plays with your nudges.", 3);
+  });
+}
+// The system's file window. The field lives outside the panel, so a redraw does not lose it; and the
+// panel stays open while the window is up (the mouse leaves the notch).
+const voiceFile = document.createElement("input");
+voiceFile.type = "file"; voiceFile.accept = "audio/*"; voiceFile.hidden = true; voiceFile.id = "voiceFile";
+document.body.appendChild(voiceFile);
+voiceFile.addEventListener("cancel", () => { ui.picking = false; render(); });
+voiceFile.addEventListener("change", async () => {
+  ui.picking = false;
+  const f = voiceFile.files[0];
+  voiceFile.value = "";                  // the same file can be picked again
+  if (!f) return render();
+  ui.acct.problem = "";
+  try { await saveVoice(await toVoice(f)); } catch (err) { ui.acct.problem = String(err); render(); }
+});
+// not every web view says "cancel": coming back to the page without a file ends it too
+window.addEventListener("focus", () => { if (ui.picking) setTimeout(() => { if (ui.picking && !voiceFile.files.length) { ui.picking = false; render(); } }, 1500); });
 function nudgeSound() {
   const n = Number(localStorage.getItem("nudgeSound"));
   return Number.isInteger(n) && n >= 0 && n < NUDGE_SOUNDS.length ? n : 0;
@@ -627,6 +693,7 @@ function nudgeSound() {
 function pickNudgeSound(n) {
   if (!(n >= 0 && n < NUDGE_SOUNDS.length)) return;
   localStorage.setItem("nudgeSound", String(n));
+  localStorage.removeItem("nudgeVoice");
   invoke("nudge_sound_try", { sound: n }).catch(() => {});   // hear it before sending it
   render();
 }
@@ -637,19 +704,29 @@ document.addEventListener("mouseup", () => { setTimeout(() => { pressing = false
 listen("nudge", (e) => {
   const p = e.payload || {};
   if (typeof p.from !== "string") return;
-  nudge = { from: p.from, kind: p.kind | 0, at: Date.now(), until: Date.now() + 12000 };
+  const text = typeof p.text === "string" ? p.text.slice(0, NUDGE_TEXT_MAX) : "", long = text ? 20000 : 12000;
+  nudge = { from: p.from, kind: p.kind | 0, text, at: Date.now(), until: Date.now() + long };
+  // own words or sound: kept at the top of the panel until closed, to read in full and hear again
+  if (text || p.wav) ui.got = { from: p.from, text: text || NUDGES[p.kind | 0] || "", wav: p.wav || "" };
+  if (p.wav) playWav(p.wav).catch(() => invoke("nudge_sound_try", { sound: 0 }).catch(() => {}));
   render();
   const notch = $("#notch");                    // and the pill waves, so it is noticed
   notch.classList.remove("pop"); void notch.offsetWidth; notch.classList.add("pop");
   setTimeout(() => notch.classList.remove("pop"), 750);
-  setTimeout(() => { if (nudge && Date.now() >= nudge.until) { nudge = null; render(); } }, 12100);
+  setTimeout(() => { if (nudge && Date.now() >= nudge.until) { nudge = null; render(); } }, long + 100);
 });
-async function sendNudge(to, kind) {
-  ui.nudgeTo = null;
+async function sendNudge(to, kind, text) {
+  const voice = useVoice((people || []).find((p) => p.username === to));
+  ui.nudgeTo = null; ui.acct.problem = "";
   try {
-    await invoke("people_nudge", { to, kind, sound: nudgeSound() });
-    flash("Sent to " + to + ": " + NUDGES[kind], 3);
+    await invoke("people_nudge", { to, kind, sound: nudgeSound(), text: text || "", voice });
+    ui.nudgeText = "";
+    flash("Sent to " + to + ": " + (text || NUDGES[kind]), 3);
   } catch (err) { ui.acct.problem = String(err); render(); }
+}
+async function sendOwn(to) {
+  const text = (ui.nudgeText || "").trim();
+  if (text) await sendNudge(to, 0, text);
 }
 // Logged in, People is a tab of its own beside the categories ("@" cannot be in a category's key)
 const PEOPLE_TAB = "@people";
@@ -677,7 +754,8 @@ function audienceHTML(busy) {
   return `<div class="paud">
     <div class="paudtop"><b>Who sees me</b><div class="seg" role="radiogroup" aria-label="Who sees me">${seg}</div></div>
     <span class="pdesc">${AUDIENCE[now][1]}${count}</span>${picker}
-    ${now !== "private" ? `<label class="pdetail" title="Off: only the category is shown"><input type="checkbox" id="showDetail" ${account.detail ? "checked" : ""}${busy}> Also show the activity's name, like <b>Personal · Eat</b></label>` : ""}
+    ${now !== "private" ? `<label class="pdetail" title="Off: only the category is shown"><input type="checkbox" id="showDetail" ${account.detail ? "checked" : ""}${busy}> Also show the activity's name, like <b>Personal · Eat</b></label>
+    <label class="pdetail" title="Off: you only get the fixed messages and sounds"><input type="checkbox" id="allowCustom" ${account.custom ? "checked" : ""}${busy}> Let people send me their own messages and voices</label>` : ""}
   </div>`;
 }
 async function setAudience(audience, allow) {
@@ -716,6 +794,18 @@ async function removeAllowed(name) {
   const names = allowNow().filter((n) => n !== name);
   if (names.length) await setAudience("selected", names);
   else { await setAudience("private", []); ui.audPick = "selected"; ui.allow = []; render(); }   // nobody left: nobody sees you
+}
+
+// The sounds a nudge to this person can arrive with: the fixed ones, and one's own if they allow it
+function soundsHTML(p) {
+  const own = useVoice(p), chip = (on, attrs, t) => `<button role="radio" aria-checked="${on}" class="${on ? "on" : ""}" ${attrs}>${t}</button>`;
+  return `<div class="psound" role="radiogroup" aria-label="The sound it arrives with"><span title="The sound it arrives with">${NOTE}Sound</span>${NUDGE_SOUNDS.map((t, i) => chip(!own && i === nudgeSound(), `data-act="nudgesound" data-sound="${i}" title="Play ${t} and send nudges with it"`, t)).join("")}${
+    p.custom ? (account.voice ? chip(own, 'data-act="voiceuse" title="Play it and send nudges with it"', "My voice") + `<button data-act="voicepick" title="Pick another sound file">Replace…</button><button data-act="voicedrop" title="Remove my voice" aria-label="Remove my voice">×</button>`
+      : `<button data-act="voicepick" title="Pick a sound file (MP3, WAV, M4A...). The first 5 seconds are used.">Upload voice…</button>`) : ""}</div>`;
+}
+function gotHTML() {
+  const g = ui.got;
+  return g ? `<div class="pgot">${ICON.bell}<span><b>${esc(g.from)}</b> ${esc(g.text)}</span>${g.wav ? `<button data-act="gotplay">Play</button>` : ""}<button data-act="gotclose" title="Close" aria-label="Close">×</button></div>` : "";
 }
 
 // What the People tab shows in place of the activities
@@ -761,7 +851,8 @@ function peopleRowsHTML() {
     const can = !me && /^[A-Za-z0-9_]{3,20}$/.test(p.username);
     return `<div class="prow ${st.state}${can ? " can" : ""}${pick ? " picked" : ""}"${c ? ` style="--c:${c}"` : ""}${can ? ` role="button" tabindex="0" data-act="nudgepick" data-name="${esc(p.username)}" title="Send ${esc(p.username)} a nudge"` : ""}><span class="pring" style="--p:${done.toFixed(1)}"><i>${esc(String(p.username || "?").slice(0, 1).toUpperCase())}</i></span>
       <span class="pname">${esc(p.username)}${me ? ' <em>you</em>' : ""}</span><span class="pwhat">${what}</span>${st.state !== "idle" ? `<span class="pleft">${clock(st.left)}</span>` : ""}</div>${pick ? `<div class="pnudge">${NUDGES.map((t, i) => `<button data-act="nudge" data-name="${esc(p.username)}" data-kind="${i}">${esc(t)}</button>`).join("")}
-        <div class="psound" role="radiogroup" aria-label="The sound it arrives with"><span title="The sound it arrives with">${NOTE}Sound</span>${NUDGE_SOUNDS.map((t, i) => `<button role="radio" aria-checked="${i === nudgeSound()}" class="${i === nudgeSound() ? "on" : ""}" data-act="nudgesound" data-sound="${i}" title="Play ${t} and send nudges with it">${t}</button>`).join("")}</div></div>` : ""}`;
+        ${p.custom ? `<div class="pwrite"><input id="nudgeText" type="text" maxlength="${NUDGE_TEXT_MAX}" placeholder="Or type your own message" value="${esc(ui.nudgeText || "")}" spellcheck="false" autocomplete="off"><button data-act="nudgetext" data-name="${esc(p.username)}">Send</button></div>` : ""}
+        ${soundsHTML(p)}${p.custom ? "" : `<span class="phint">${esc(p.username)} takes only these messages and sounds.</span>`}</div>` : ""}`;
   }).join("") + `</div>`;
 }
 async function loadPeople() {
@@ -772,11 +863,11 @@ async function loadPeople() {
     if (d && typeof d.now === "number") { const k = d.now - Date.now() / 1000; if (Math.abs(k - peopleSkew) > 8) peopleSkew = k; }
     peopleProblem = "";
   } catch (err) { if (!people) peopleProblem = String(err); }
-  if (onPeople() && !pressing) render();
+  if (onPeople() && !pressing && !writingNudge()) render();
 }
 setInterval(loadPeople, 6000);
 // the countdowns move every second without redrawing the form
-setInterval(() => { const box = onPeople() && !pressing && document.getElementById("peopleBox"); if (box) box.innerHTML = peopleRowsHTML(); }, 1000);
+setInterval(() => { const box = onPeople() && !pressing && document.getElementById("peopleBox"); if (box && !writingNudge()) box.innerHTML = peopleRowsHTML(); }, 1000);
 
 function peopleFormHTML() {
   const a = ui.acct, busy = a.busy ? " disabled" : "";
@@ -874,8 +965,8 @@ const acctActions = {
     a.note = "Your username is now " + account.username + ".";
     loadPeople();
   }),
-  aclogout: () => acct(async (a) => { account = await invoke("account_log_out"); people = null; ui.allow = null; ui.audPick = null; ui.audAdd = ""; a.sure = false; leavePeople(); }),
-  acdelete: () => acct(async (a) => { account = await invoke("account_delete"); people = null; a.sure = false; a.name = ""; leavePeople(); a.note = "Your account was deleted."; }),
+  aclogout: () => acct(async (a) => { account = await invoke("account_log_out"); forgetVoice(); ui.got = null; people = null; ui.allow = null; ui.audPick = null; ui.audAdd = ""; a.sure = false; leavePeople(); }),
+  acdelete: () => acct(async (a) => { account = await invoke("account_delete"); forgetVoice(); ui.got = null; people = null; a.sure = false; a.name = ""; leavePeople(); a.note = "Your account was deleted."; }),
 };
 function formHTML() {
   if (ui.startup) return startupFormHTML();
@@ -932,7 +1023,7 @@ function renderPanel() {
   const active = document.activeElement, keepId = active && active.id, keepAct = active && active.dataset && active.dataset.act;
   const sel = active && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
   const strip = document.querySelector("#panel .tabs"), keepScroll = strip ? strip.scrollLeft : 0;
-  $("#panel").innerHTML = `${statusHTML()}${tabsHTML()}${formHTML()}
+  $("#panel").innerHTML = `${gotHTML()}${statusHTML()}${tabsHTML()}${formHTML()}
     ${onPeople() ? peopleTabHTML() : `<div class="grid${enterGrid ? " enter" : ""}">${list.map(tileHTML).join("")}${add}</div>`}
     <div class="foot">${foot}<span class="links">${S.prayer ? `<button data-act="pray" title="Prayer times">${MOON}${(() => { const n = nextPrayer(); return n ? esc(n.name) + " " + esc(n.label) : "Prayer times"; })()}</button>` : ""}${share.available ? `<button data-act="share" title="Share my report on the web">${share.state === "on" ? '<span class="live"></span>Sharing' : ICON.share + "Share"}</button>` : ""}${account.available ? `<button data-act="people" title="People: who is focusing now">${account.signedIn && account.show ? '<span class="live"></span>' : PERSON}People</button>` : ""}<button data-act="report" title="Open my report">${ICON.chart}Report</button></span></div>`;
   enterGrid = false;
@@ -1266,7 +1357,13 @@ document.addEventListener("click", async (ev) => {
       render();
       break;
     }
-    case "nudgepick": ui.acct.problem = ""; ui.nudgeTo = ui.nudgeTo === el.dataset.name ? null : el.dataset.name; render(); break;
+    case "nudgepick": ui.acct.problem = ""; ui.nudgeText = ""; ui.nudgeTo = ui.nudgeTo === el.dataset.name ? null : el.dataset.name; render(); break;
+    case "nudgetext": await sendOwn(el.dataset.name); break;
+    case "voiceuse": localStorage.setItem("nudgeVoice", "1"); if (myVoice()) playWav(myVoice()).catch(() => {}); render(); break;
+    case "voicepick": ui.picking = true; voiceFile.click(); break;
+    case "voicedrop": await acct(async () => { account = await invoke("account_voice", { wav: null }); forgetVoice(); }); break;
+    case "gotplay": if (ui.got) playWav(ui.got.wav).catch(() => {}); break;
+    case "gotclose": ui.got = null; render(); break;
     case "nudgesound": pickNudgeSound(Number(el.dataset.sound)); break;
     case "nudge": await sendNudge(el.dataset.name, Number(el.dataset.kind)); break;
     case "acmode": ui.acct.mode = el.dataset.mode; ui.acct.problem = ui.acct.note = ""; ui.acct.password = ""; render(); break;
@@ -1294,6 +1391,7 @@ document.addEventListener("input", (ev) => {
   if (t.id === "editHabit") ui.edit.isHabit = t.checked;
   if (t.id === "editCat") { ui.edit.category = t.value; render(); }
   if (t.id === "audAdd") ui.audAdd = t.value;
+  if (t.id === "nudgeText") ui.nudgeText = t.value;
   if (t.id === "acName") ui.acct.name = t.value;
   if (t.id === "acNew") {      // the Change button wakes up when the name is a different one
     ui.acct.newName = t.value;
@@ -1329,6 +1427,10 @@ document.addEventListener("change", async (ev) => {
   }
   if (ev.target.id === "editHabit") ui.edit.isHabit = ev.target.checked;
   if (ev.target.id === "autoOn") await setStartup(ev.target.checked);
+  if (ev.target.id === "allowCustom") {
+    const on = ev.target.checked;
+    await acct(async () => { account = await invoke("account_custom", { on }); });
+  }
   if (ev.target.id === "showDetail") {
     try { account = await invoke("account_detail", { on: ev.target.checked }); lastNow = ""; }   // say it at once
     catch (err) { ui.acct.problem = String(err); }
@@ -1346,6 +1448,7 @@ document.addEventListener("keydown", async (ev) => {
     await acctActions[m === "signup" ? "accreate" : m === "code" ? "acconfirm" : m === "reset" ? "acreset" : "aclogin"]();
   }
   else if (id === "acNew") { if ((ui.acct.newName || "").trim() && ui.acct.newName.trim() !== account.username) await acctActions.acrename(); }
+  else if (id === "nudgeText") { if (ui.nudgeTo) await sendOwn(ui.nudgeTo); }
   else if (id === "audAdd") await addAllowed();
   else if (id === "newName") await addSubject();
   else if (id === "catName") await addCategory();
