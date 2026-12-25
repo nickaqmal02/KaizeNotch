@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod autostart;
+pub mod ninerouter;
 pub mod prayer;
 pub mod report;
 pub mod share;
@@ -33,6 +34,7 @@ const PANEL_WIDTH: f64 = 560.0;
 // for the shape to settle on its spring and for its shadow.
 const SIDE: f64 = 16.0;
 const BELOW_PILL: f64 = 6.0;
+const BELOW_PILL_GLOW: f64 = 18.0; // while an AI request runs: room for the glow around the pill
 const BELOW_PANEL: f64 = 28.0;
 const TRAY_ID: &str = "kaizenotch";
 
@@ -40,6 +42,7 @@ pub struct App {
     folder: PathBuf,
     share: Option<Arc<Share>>,
     account: Option<Arc<account::Account>>, // optional log in and the People list
+    ninerouter: Arc<ninerouter::NineRouter>, // optional: AI quota from the owner's own 9router
     placement: Mutex<Placement>,
     glass: Mutex<bool>, // see-through background (tray menu > Transparent); kept in settings.json
     autostart: Option<autostart::Autostart>, // None when the system cannot say where the program is
@@ -389,6 +392,7 @@ fn set_expanded(
     expanded: bool,
     height: Option<f64>,
     wide: Option<bool>,
+    glow: Option<bool>,
 ) -> f64 {
     let shape = if expanded {
         // never taller than the screen it is on (small laptops at 150% scaling); the page scrolls
@@ -409,7 +413,13 @@ fn set_expanded(
     } else {
         PILL
     };
-    let below = if expanded { BELOW_PANEL } else { BELOW_PILL };
+    let below = if expanded {
+        BELOW_PANEL
+    } else if glow.unwrap_or(false) {
+        BELOW_PILL_GLOW
+    } else {
+        BELOW_PILL
+    };
     place(&window, (shape.0 + 2.0 * SIDE, shape.1 + below));
     // opening or closing is a good moment to save where the pill was dragged to
     let app = window.state::<App>();
@@ -814,6 +824,74 @@ fn share_open(handle: AppHandle, app: tauri::State<App>) {
     }
 }
 
+// MARK: AI quota from the owner's own 9router (optional)
+
+#[tauri::command]
+fn nine_info(app: tauri::State<App>) -> serde_json::Value {
+    app.ninerouter.view()
+}
+
+#[tauri::command]
+async fn nine_connect(
+    handle: AppHandle,
+    address: String,
+    password: String,
+) -> Result<serde_json::Value, String> {
+    let n = handle.state::<App>().ninerouter.clone();
+    n.connect(&address, &password).await?;
+    refresh_tray(&handle);
+    Ok(n.view())
+}
+
+#[tauri::command]
+fn nine_disconnect(handle: AppHandle, app: tauri::State<App>) -> serde_json::Value {
+    app.ninerouter.disconnect();
+    refresh_tray(&handle);
+    app.ninerouter.view()
+}
+
+// force: the Refresh button. Without it (the tab was opened) only when the numbers are a minute old.
+#[tauri::command]
+async fn nine_refresh(handle: AppHandle, force: bool) {
+    let n = handle.state::<App>().ninerouter.clone();
+    if force {
+        n.refresh(true).await;
+    } else {
+        n.refresh_if_old().await;
+    }
+}
+
+// What the pill shows: "off", "lowest", or one account's id
+#[tauri::command]
+fn nine_on_pill(app: tauri::State<App>, choice: String) -> serde_json::Value {
+    app.ninerouter.set_on_pill(&choice);
+    app.ninerouter.view()
+}
+
+#[tauri::command]
+fn nine_glow(app: tauri::State<App>, on: bool) -> serde_json::Value {
+    app.ninerouter.set_glow(on);
+    app.ninerouter.view()
+}
+
+#[tauri::command]
+async fn nine_should_offer(handle: AppHandle) -> bool {
+    let n = handle.state::<App>().ninerouter.clone();
+    n.should_offer().await
+}
+
+#[tauri::command]
+fn nine_offer_answered(app: tauri::State<App>) {
+    app.ninerouter.offer_answered();
+}
+
+#[tauri::command]
+fn nine_open(handle: AppHandle, app: tauri::State<App>) {
+    if let Some(url) = app.ninerouter.dashboard() {
+        let _ = handle.opener().open_url(url, None::<&str>);
+    }
+}
+
 // The x on the panel: close KaizeNotch completely (the tray's Quit does the same)
 #[tauri::command]
 fn quit_app(handle: AppHandle) {
@@ -1063,6 +1141,14 @@ fn tray_menu(handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         }
     }
     menu.append(&PredefinedMenuItem::separator(handle)?)?;
+    menu.append(&item(
+        "ninerouter",
+        if app.ninerouter.connected() {
+            "AI Quota (9router)…"
+        } else {
+            "Connect Your 9router…"
+        },
+    )?)?;
     if let Some(a) = &app.autostart {
         menu.append(&CheckMenuItem::with_id(
             handle,
@@ -1116,6 +1202,9 @@ fn on_tray_menu(handle: &AppHandle, id: &str) {
                 let _ = handle.opener().open_url(url, None::<&str>);
             }
         }
+        "ninerouter" => {
+            let _ = handle.emit("ninerouter-open", ()); // the panel opens on its form, or its tab
+        }
         "autostart" => {
             let on = !app.autostart.as_ref().is_some_and(|a| a.is_enabled());
             let _ = apply_autostart(&app, on);
@@ -1162,6 +1251,10 @@ pub fn run() {
     let account = share::api_url()
         .and_then(|api| account::Account::new(api, folder.clone()))
         .map(Arc::new);
+    let ninerouter = Arc::new(ninerouter::NineRouter::new(
+        folder.clone(),
+        Box::new(ninerouter::CredentialStore),
+    ));
     tauri::Builder::default()
         // opened a second time: keep the one that is running and make its pill wave
         .plugin(tauri_plugin_single_instance::init(|handle, _, _| {
@@ -1179,6 +1272,7 @@ pub fn run() {
             folder,
             share,
             account,
+            ninerouter,
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Moved(pos) = event {
@@ -1231,7 +1325,16 @@ pub fn run() {
             people_list,
             people_nudge,
             nudge_sound_try,
-            people_open
+            people_open,
+            nine_info,
+            nine_connect,
+            nine_disconnect,
+            nine_refresh,
+            nine_on_pill,
+            nine_glow,
+            nine_should_offer,
+            nine_offer_answered,
+            nine_open
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -1270,6 +1373,15 @@ pub fn run() {
             window.show()?;
             watch_hover(window);
             speed::watch(state.folder.clone());
+            // AI quota: every change goes to the page, which draws the numbers and the glow
+            let n = state.ninerouter.clone();
+            let (weak, to) = (Arc::downgrade(&n), handle.clone());
+            n.on_change(move || {
+                if let Some(n) = weak.upgrade() {
+                    let _ = to.emit("ninerouter", n.view());
+                }
+            });
+            tauri::async_runtime::spawn(n.keep_fresh());
             // someone who is shown in the People list can be nudged: look every so often, tell the pill
             if let Some(account) = state.account.clone() {
                 let handle = handle.clone();

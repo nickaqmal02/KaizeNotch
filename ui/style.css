@@ -723,3 +723,54 @@ input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
 .padd:hover { background: rgba(89, 166, 255, .48); }
 .paud button[disabled], .paud input[disabled] { opacity: .55; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .seg button { transition: none; } }
+
+/* ================= AI quota and the glow (optional: the owner's own 9router) =================
+   While an AI request runs, the shape glows in the provider's colour (--ai, set by app.js): a halo
+   behind it and a bright rim on it, breathing in and out every 1.6 seconds, as on the Mac. Only
+   opacity moves, so the shadows are drawn once and it stays light on the processor. The window is
+   16px wider than the pill on each side and 18px taller while it glows: the halo ends within that. */
+#halo, #rim { position: absolute; inset: 0; pointer-events: none; opacity: 0; border-radius: 20px; transition: opacity .6s ease; }
+#halo { box-shadow: 0 1px 13px 3px var(--ai, transparent), 0 0 5px 1px var(--ai, transparent); }
+#rim { box-shadow: inset 0 0 0 1.75px color-mix(in srgb, var(--ai, transparent) 88%, #fff), inset 0 0 12px color-mix(in srgb, var(--ai, transparent) 55%, transparent); }
+#notch.docked #halo { border-radius: 0 0 18px 18px; }
+/* at the screen's top edge the rim has no top line: the shape still hangs from the edge */
+#notch.docked #rim { border-radius: 0 0 18px 18px; -webkit-mask: linear-gradient(transparent 1px, #000 16px); mask: linear-gradient(transparent 1px, #000 16px); }
+#notch:not(.collapsed) #halo, #notch:not(.collapsed) #rim { border-radius: 24px; }
+#notch.docked:not(.collapsed) #halo, #notch.docked:not(.collapsed) #rim { border-radius: 0 0 26px 26px; }
+#notch.aiwork #halo, #notch.aiwork #rim { opacity: 1; animation: ai-breathe 1.6s ease-in-out .6s infinite; }
+@keyframes ai-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+/* leaning toward the mouse the shape is wider, with less room beside it: a tighter halo */
+#notch.collapsed.peek #halo { box-shadow: 0 0 6px 1px var(--ai, transparent); }
+/* held and dragged, the shape bends and the glow cannot follow it */
+#notch.dragging #halo, #notch.dragging #rim { opacity: 0; animation: none; }
+
+/* the quota's picture: a gauge, or (while an AI request runs) sparkles that breathe */
+.oval .ic i { grid-area: 1 / 1; display: grid; }
+.oval .ic .low { color: #ff8c85; }
+.oval .ic .spark { display: none; }
+#notch.aiwork .oval .ic .spark { display: grid; color: var(--ai); animation: ai-spark 1.6s ease-in-out infinite; }
+#notch.aiwork .oval .ic .still { display: none; }
+@keyframes ai-spark { 0%, 100% { opacity: .45; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.1); } }
+.oval.quota { font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--t) 60%, #fff); }
+/* nothing moves while the pill only shows a number */
+#pill.busy.quiet .oval.subj .ic { animation: none; }
+#pill.quiet .oval.say { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* the AI tab */
+.tab.ptab b { font-weight: 700; font-variant-numeric: tabular-nums; }
+.tile.limit { cursor: default; }
+.tile.limit .name { font-variant-numeric: tabular-nums; }
+.tile.limit .meta { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 14px; }
+.tile.limit.off .meta { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+.people.ai, .people.ai .grid > * { min-width: 0; }
+.people.ai { grid-template-columns: minmax(0, 1fr); }
+.aiproblem { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.aiset { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; background: var(--tile); border-radius: 12px; padding: 8px 10px; }
+.aiset label { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.aiset select { min-width: 0; max-width: 220px; background: rgba(0, 0, 0, .4); border: 1px solid var(--line); border-radius: 9px; padding: 4px 8px; font-size: 12px; outline: none; }
+.aiset select:focus { border-color: var(--blue); }
+.aiset input { margin: 0; }
+.plinks button[disabled] { opacity: .55; pointer-events: none; }
+.plinks { white-space: nowrap; }
+/* asked for less motion: the glow is there, but still */
+@media (prefers-reduced-motion: reduce) { #notch.aiwork #halo, #notch.aiwork #rim { opacity: .7; } }
