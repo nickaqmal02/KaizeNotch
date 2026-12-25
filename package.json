@@ -1,7 +1,7 @@
 {
   "name": "kaizenotch",
   "private": true,
-  "version": "0.3.8",
+  "version": "0.3.9",
   "description": "Build tooling for KaizeNotch (the app itself is Rust + plain HTML, no bundler)",
   "license": "MIT",
   "scripts": {

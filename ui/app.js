@@ -23,12 +23,14 @@ const ui = {
   praying: false, pray: {}, prayProblem: "",
   startup: false, startupProblem: "",   // the start-with-Windows form (power button, top right)
   nudgeTo: null,                        // the person tapped in the People list: their row shows the messages to send
+  nine: null,                           // the 9router form: { address, password, problem, busy }
   people: false,                        // the People form: log in or sign up, then the list
   acct: { mode: "login", name: "", email: "", password: "", code: "", problem: "", note: "", busy: false, sure: false },
 };
 let account = { available: false, signedIn: false, show: false };   // from Rust: signedIn, username, show
 let people = null, peopleProblem = "", peopleSkew = 0;              // the list, and the server's clock minus ours (seconds)
 let share = { available: false, state: "off" };   // from Rust: state off | working | on, url, updated, error
+let nine = { connected: false, quotas: [] };      // from Rust: AI quota from the owner's own 9router
 let run = null;    // { name, detail, category, planned, startedAt, endAt, remaining, paused }
 let rest = null;   // { name, endAt, remaining, paused }
 let collapseTimer = null;
@@ -56,6 +58,9 @@ const ICON = {
   chart: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13V8.5M8 13V3M13 13V6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   bell: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8a4 4 0 0 0-4 4v2.6L2.8 11h10.4L12 8.4V5.8a4 4 0 0 0-4-4zM6.5 12.5a1.5 1.5 0 0 0 3 0" fill="currentColor"/></svg>',
   close: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  spark: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.4 3.2l1.3 3.5 3.5 1.3-3.5 1.3-1.3 3.5-1.3-3.5L1.6 8l3.5-1.3zM12.2 1.4l.7 1.7 1.7.7-1.7.7-.7 1.7-.7-1.7-1.7-.7 1.7-.7zM12.4 10.6l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z" fill="currentColor"/></svg>',
+  gauge: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 12.2a6 6 0 1 1 10.8 0M8 9.6l2.6-3.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="8" cy="9.8" r="1.3" fill="currentColor"/></svg>',
+  warn: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2L14.6 13.6H1.4zM8 6.6v3.2M8 11.6v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   power: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8v5.4M4.7 4A5.2 5.2 0 1 0 11.3 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
 };
 
@@ -276,7 +281,9 @@ setInterval(() => {
 }, 250);
 
 // ---------- edits ----------
-function typing() { return ui.picking || writingNudge() || ui.adding || ui.addingCat || ui.editing !== null || ui.sharing || ui.quitting || ui.praying || ui.startup || ui.people; }
+function typing() { return ui.picking || writingNudge() || ui.adding || ui.addingCat || ui.editing !== null || ui.sharing || ui.quitting || ui.praying || ui.startup || ui.people || writingNine(); }
+// The 9router form keeps the panel open, except an offer that nobody has touched yet
+function writingNine() { const e = ui.nine; return !!e && (!e.offer || e.busy || !!e.password || ["aiAddr", "aiPass"].includes(document.activeElement && document.activeElement.id)); }
 
 async function saveSubjects(list) {
   S = await call("save_subjects", { subjects: list });
@@ -320,7 +327,7 @@ async function saveEdit() {
   await saveSubjects(list);
 }
 
-function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.startup = false; ui.people = false; ui.nudgeTo = null; ui.nudgeText = ""; ui.picking = false; ui.acct.password = ""; ui.acct.sure = false; ui.acct.newName = null; ui.catProblem = ""; ui.prayProblem = ""; ui.startupProblem = ""; render(); }
+function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.startup = false; ui.people = false; ui.nine = null; ui.nudgeTo = null; ui.nudgeText = ""; ui.picking = false; ui.acct.password = ""; ui.acct.sure = false; ui.acct.newName = null; ui.catProblem = ""; ui.prayProblem = ""; ui.startupProblem = ""; render(); }
 
 async function removeSubject(name) {
   ui.editing = null;
@@ -373,23 +380,26 @@ function renderPill() {
   // a prayer is near while something else runs: its countdown gets an oval of its own, in the middle
   const rem = reminder();
   const mark = rem ? oval("mid", `<span class="ic">${MOON}</span><span class="prayclock" title="${esc(rem.name)} ${esc(rem.label)}">${rem.phase === "soon" ? clock(rem.left) : "Now"}</span>`, GOLD) : "";
+  // the AI limit beside a running session or break (a prayer's countdown needs that room more)
+  const q = nine.onPill, quotaMark = q && !rem ? oval("mid quota", `${quotaIcon(q)}<span title="${esc(q.label)}: ${esc(q.value)} left">${esc(q.value)}</span>`, levelColor(q.left)) : "";
+  const quotaKey = q && !rem ? "|ai:" + q.label + q.value : "";
   if (nudge) {
     // someone tapped you in the People list: their name and their words, for a few seconds, over anything else
     kind = "nudge:" + nudge.from + nudge.at;
     html = oval("subj", `<span class="ic">${ICON.bell}</span><span class="name">${esc(nudge.from)}</span>`, "var(--blue)") + oval("say", `<span class="name" title="${esc(nudge.text)}">${esc(nudge.text || NUDGES[nudge.kind] || NUDGES[0])}</span>`, "var(--blue)");
   } else if (run) {
     const c = accent(run.name);
-    kind = "run:" + run.name + "|" + (run.detail || "") + (run.paused ? "|paused" : "") + (rem ? "|pray:" + rem.phase : "");
+    kind = "run:" + run.name + "|" + (run.detail || "") + (run.paused ? "|paused" : "") + (rem ? "|pray:" + rem.phase : "") + quotaKey;
     pill.style.setProperty("--c", c);
     html = `<span class="sheen"></span><span class="prog"></span>`
       + oval("subj", `<span class="ic">${catIcon(run.category)}</span><span class="name">${esc(run.detail || run.name)}</span>`, run.paused ? "var(--orange)" : esc(c))
-      + mark + oval("time", `<span class="clock">${clock(run.remaining)}</span>`);
+      + mark + quotaMark + oval("time", `<span class="clock">${clock(run.remaining)}</span>`);
   } else if (rest) {
-    kind = "rest" + (rest.paused ? "|paused" : "") + (rem ? "|pray:" + rem.phase : "");
+    kind = "rest" + (rest.paused ? "|paused" : "") + (rem ? "|pray:" + rem.phase : "") + quotaKey;
     pill.style.setProperty("--c", "var(--blue)");
     html = `<span class="sheen"></span><span class="prog"></span>`
       + oval("subj", `<span class="ic">${ICON.cup}</span><span class="name">Break</span>`, rest.paused ? "var(--orange)" : "var(--blue)")
-      + mark + oval("time", `<span class="clock">${clock(rest.remaining)}</span>`);
+      + mark + quotaMark + oval("time", `<span class="clock">${clock(rest.remaining)}</span>`);
   } else if (ui.flash) {
     kind = "flash:" + ui.flash;
     const f = ui.flash;
@@ -405,11 +415,17 @@ function renderPill() {
     kind = "pray:" + rem.key + ":" + rem.phase;
     html = oval("subj", `<span class="ic">${MOON}</span><span class="name">${esc(rem.name)}</span>`, GOLD)
       + (rem.phase === "soon" ? oval("time", `<span class="clock">${clock(rem.left)}</span>`, GOLD) : oval("say", "Now", GOLD));
+  } else if (q) {
+    // nothing else going on: the AI limit closest to running out (or the account the owner picked)
+    kind = "quota:" + q.label + q.value + (update || "");
+    html = oval("subj", `${quotaIcon(q)}<span class="name" title="${esc(q.label)}">${esc(q.label)}</span>`, AI_TINT)
+      + (update ? `<span class="updot" title="v${esc(update)} is out">↑</span>` : "")
+      + oval("say", `<span title="${esc(q.value)} left">${esc(q.value)}</span>`, levelColor(q.left));
   } else {
     kind = "idle";
     html = `<span class="dot idle"></span><span>KaizeNotch</span>${update ? `<span class="updot" title="v${esc(update)} is out">↑</span>` : ""}` + oval("say quiet", `${timeLabel(todayTotal())} today`);
   }
-  const cls = urgencyClass() + (kind === "idle" ? " idle" : " busy") + (rest && !run ? " rest" : "") + (kind.startsWith("pray:") ? " pray" : "");
+  const cls = urgencyClass() + (kind === "idle" ? " idle" : " busy") + (rest && !run ? " rest" : "") + (kind.startsWith("pray:") ? " pray" : "") + (kind.startsWith("quota:") ? " quiet" : "");
   if (pill.className !== cls) pill.className = cls;
   // rebuild only when what it shows changed, so its motion is never restarted by an ordinary redraw
   const key = kind + "|" + (kind === "idle" ? timeLabel(todayTotal()) + (update || "") : "");
@@ -423,6 +439,7 @@ function renderPill() {
     if (pc && t0) pc.textContent = clock(t0.remaining);
     else if (pc && rem) pc.textContent = clock(rem.left);
   }
+  syncGlow();
   syncPillWidth();
 }
 
@@ -436,12 +453,124 @@ function syncPillWidth() {
   const notch = $("#notch"), mine = ++wideToken;
   if (ui.open || closing) { notch.classList.toggle("wide", want); return; }   // closePanel gives the window its size afterwards
   if (want) {
-    invoke("set_expanded", { expanded: false, wide: true }).catch(() => {}).then(() => { if (mine === wideToken) notch.classList.add("wide"); });
+    invoke("set_expanded", { expanded: false, wide: true, glow: glowRoom }).catch(() => {}).then(() => { if (mine === wideToken) notch.classList.add("wide"); });
   } else {
     notch.classList.remove("wide");
-    setTimeout(() => { if (mine === wideToken && !ui.open && !closing) invoke("set_expanded", { expanded: false, wide: false }); }, 700);
+    setTimeout(() => { if (mine === wideToken && !ui.open && !closing) invoke("set_expanded", { expanded: false, wide: false, glow: glowRoom }); }, 700);
   }
 }
+
+// ---------- AI quota and the glow (optional: the owner's own 9router) ----------
+const AI_TAB = "@ai";
+const AI_TINT = "#9e85ff";
+const onAI = () => ui.tab === AI_TAB && nine.connected;
+function leaveAI() { if (ui.tab === AI_TAB) ui.tab = (S.categories[0] || { key: "academic" }).key; }
+// How much is left, as a colour: plenty, getting low, nearly gone (the same steps as the Mac)
+const levelColor = (left) => left >= 50 ? "var(--green)" : left >= 20 ? "var(--orange)" : "var(--red)";
+const aiColor = (provider) => ({ claude: "#cc8cf2", codex: "#73d9cc" }[provider] || AI_TINT);
+// Two pictures in one place: the gauge, and the sparkles that breathe while an AI request runs. CSS
+// shows one of them, so a request starting does not rebuild the pill.
+const quotaIcon = (q) => `<span class="ic"><i class="still${q.left < 20 ? " low" : ""}">${q.left < 20 ? ICON.warn : ICON.gauge}</i><i class="spark">${ICON.spark}</i></span>`;
+
+// The glow around the shape while an AI request runs through 9router, in the provider's colour. It
+// gives way when the pill has something to say about the session: paused, or the clock running out.
+// It stays a moment after a request ends: an agent sends one after another, and it should not flicker.
+const GLOW_HOLD = 1500, GLOW_FADE = 700;
+let glowHeld = null, glowTimer = null, glowRoom = false, roomTimer = null;
+function glowNow() {
+  const t = run || rest;
+  return nine.glowing && !(t && (t.paused || urgency() !== "calm")) ? nine.glowing : null;
+}
+function syncGlow() {
+  const now = glowNow(), t = run || rest;
+  if (now) { clearTimeout(glowTimer); glowTimer = null; glowHeld = now; }
+  else if (t && (t.paused || urgency() !== "calm")) { clearTimeout(glowTimer); glowTimer = null; glowHeld = null; }   // the session's warning comes at once
+  else if (glowHeld && !glowTimer) glowTimer = setTimeout(() => { glowTimer = null; if (!glowNow()) { glowHeld = null; syncGlow(); } }, GLOW_HOLD);
+  const notch = $("#notch"), on = !!glowHeld;
+  if (on) notch.style.setProperty("--ai", aiColor(glowHeld));
+  if (on === notch.classList.contains("aiwork")) return;
+  notch.classList.toggle("aiwork", on);
+  // the window gets room below the pill before the glow comes in, and gives it back after it has gone
+  clearTimeout(roomTimer);
+  const room = () => { if (glowRoom === on) return; glowRoom = on; if (!ui.open && !closing) invoke("set_expanded", { expanded: false, wide: pillWide, glow: on }).catch(() => {}); };
+  if (on) room(); else roomTimer = setTimeout(room, GLOW_FADE);
+}
+// "in 2h 10m", "in 45m", "in 3d 4h"; nothing when unknown or already past
+function resetText(at, now = Date.now()) {
+  if (!at || at <= now) return "";
+  const m = Math.ceil((at - now) / 60000), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  if (d) return `in ${d}d${h % 24 ? ` ${h % 24}h` : ""}`;
+  if (h) return `in ${h}h${m % 60 ? ` ${m % 60}m` : ""}`;
+  return `in ${m}m`;
+}
+function agoText(at) {
+  const m = Math.floor((Date.now() - at) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ago`;
+}
+function aiTabHTML() {
+  let i = 0;
+  const tiles = nine.quotas.map((q) => q.windows.length ? q.windows.map((w) => {
+    const c = w.unlimited || w.money != null ? "var(--green)" : levelColor(w.left), reset = resetText(w.resetAt);
+    return `<div class="tile limit" style="--c:${c};--i:${i++};--p:${w.unlimited || w.money != null ? 100 : w.left}" title="${esc(q.label)}${q.plan ? " (" + esc(q.plan) + ")" : ""}: ${esc(w.leftText)}">
+      <span class="ring"><span class="ico">${!w.unlimited && w.money == null && w.left < 20 ? ICON.warn : ICON.gauge}</span></span>
+      <span class="name">${esc(w.leftText)}</span><span class="meta">${esc(q.label)}<i></i>${esc(w.label)}</span><span class="meta">${reset ? "resets " + reset : "&nbsp;"}</span></div>`;
+  }).join("") : `<div class="tile limit off" style="--c:#8a8f9c;--i:${i++};--p:0"><span class="ring"><span class="ico">${ICON.warn}</span></span><span class="name">${esc(q.label)}</span><span class="meta" title="${esc(q.note)}">${esc(q.note)}</span></div>`).join("");
+  const empty = nine.problem ? "" : nine.updated ? "No AI accounts with limits in your 9router." : "Asking your 9router…";
+  const accounts = nine.quotas.filter((q) => q.windows.length), pick = nine.showOnPill ? nine.pick || "lowest" : "off";
+  const opt = (v, t) => `<option value="${esc(v)}" ${v === pick ? "selected" : ""}>${esc(t)}</option>`;
+  const cost = [nine.costToday && `today ${nine.costToday}`, nine.costWeek && `7 days ${nine.costWeek}`].filter(Boolean).join(" · ");
+  return `<div class="people ai">
+    ${nine.problem ? `<div class="problem aiproblem"><span>${esc(nine.problem)}</span><button class="pillbtn" data-act="aiform">Connect again</button></div>` : ""}
+    ${tiles ? `<div class="grid${enterGrid ? " enter" : ""}">${tiles}</div>` : empty ? `<div class="pempty">${empty}</div>` : ""}
+    <div class="aiset"><label>On the pill <select id="aiPick">${opt("off", "Nothing")}${opt("lowest", "Lowest of all")}${accounts.map((q) => opt(q.id, q.label)).join("")}</select></label>
+      <label><input type="checkbox" id="aiGlow" ${nine.glow ? "checked" : ""}> Glow while AI works</label></div>
+    <div class="plinks">${cost ? `<span title="9router's own estimate, not a bill">Est. cost ${esc(cost)}</span>` : ""}<span style="flex:1"></span>${nine.updated ? `<span>Updated ${agoText(nine.updated)}</span>` : ""}
+      <button data-act="airefresh" ${nine.busy ? "disabled" : ""}>${nine.busy ? "Refreshing…" : "Refresh"}</button><button data-act="aiopen" title="Open 9router in the browser">Dashboard ↗</button><button data-act="aioff" title="Forget the address and the password">Disconnect</button></div>
+  </div>`;
+}
+function nineFormHTML() {
+  const e = ui.nine, busy = e.busy ? " disabled" : "";
+  return `<div class="form">
+    <div class="row"><span>9router</span><span style="color:var(--muted)">${e.offer ? "9router is running on this computer. " : ""}See how much of each AI account's limit is left, from a 9router you run. The pill glows while an AI request runs. Optional.</span></div>
+    <div class="row"><span>Address</span><input type="text" id="aiAddr" maxlength="200" value="${esc(e.address)}" autocomplete="off" spellcheck="false"${busy}></div>
+    <div class="row"><span>Password</span><input type="password" id="aiPass" maxlength="200" placeholder="of the 9router dashboard (empty if it has none)" value="${esc(e.password)}" autocomplete="off"${busy}></div>
+    <div class="row"><span></span><span style="color:var(--muted)">Both stay on this computer, the password in its credential store. A 9router on another computer needs https://.</span></div>
+    ${e.problem ? `<div class="problem">${esc(e.problem)}</div>` : ""}
+    <div class="actions"><button class="pillbtn" data-act="cancel">${e.offer ? "No thanks" : "Cancel"}</button><button class="pillbtn primary" data-act="aiconnect"${busy}>${e.busy ? "Connecting…" : "Connect"}</button></div>
+  </div>`;
+}
+function openNineForm(offer) {
+  cancelEdit();
+  ui.nine = { address: nine.address || nine.defaultAddress || "", password: "", problem: "", busy: false, offer: !!offer };
+  if (!ui.open) openPanel(); else render();
+  requestAnimationFrame(() => { const box = document.getElementById("aiPass"); if (box) { invoke("focus_window"); box.focus(); } });
+}
+async function connectNine() {
+  const e = ui.nine;
+  if (!e || e.busy) return;
+  e.busy = true; e.problem = "";
+  render();
+  try {
+    nine = await invoke("nine_connect", { address: e.address, password: e.password });
+    if (ui.nine === e) { ui.nine = null; ui.tab = AI_TAB; enterGrid = true; }
+  } catch (err) { e.problem = String(err); }
+  e.busy = false; e.password = e.problem ? e.password : "";
+  render();
+}
+function showAI() { if (ui.tab !== AI_TAB) enterGrid = true; ui.tab = AI_TAB; render(); invoke("nine_refresh", { force: false }).catch(() => {}); }
+listen("ninerouter", (e) => {
+  nine = e.payload;
+  // a list being picked from, or a button being pressed, is not rebuilt under the mouse
+  const picking = document.activeElement && document.activeElement.id === "aiPick";
+  if (ui.open && (pressing || picking || !(onAI() || ui.tab === AI_TAB))) renderPill(); else render();
+});
+// Tray: Connect Your 9router… / AI Quota
+listen("ninerouter-open", () => {
+  if (!nine.connected) { openNineForm(); return; }
+  cancelEdit();
+  if (!ui.open) openPanel();
+  showAI();
+});
 
 // A prayer is near (or it is time): its own row, under whatever is running
 function prayerStatusHTML() {
@@ -493,7 +622,8 @@ function tabsHTML() {
     return `<button class="tab ${on ? "on" : ""}" style="--c:${esc(c.color)}" data-act="tab" data-key="${esc(c.key)}"><span class="swatch">${catIcon(c.key)}</span>${esc(c.label)}${x}</button>`;
   }).join("");
   const ppl = account.signedIn ? `<button class="tab ptab ${onPeople() ? "on" : ""}" style="--c:#59a6ff" data-act="tab" data-key="${PEOPLE_TAB}" title="People: who is focusing now"><span class="swatch">${PERSON}</span>People</button>` : "";
-  return `<div class="toprow"><span class="grip" data-drag title="Drag to move · double-click to put it back at the top centre">⠿</span><div class="tabs">${tabs}${ppl}<button class="tab add" data-act="addcat" title="Add a category">${ICON.plus}</button></div>
+  const ai = nine.connected ? `<button class="tab ptab ${onAI() ? "on" : ""}" style="--c:${AI_TINT}" data-act="tab" data-key="${AI_TAB}" title="AI: how much of each account's limit is left"><span class="swatch">${ICON.gauge}</span>AI${nine.lowest != null ? ` <b style="color:${levelColor(nine.lowest)}">${Math.floor(nine.lowest)}%</b>` : ""}</button>` : "";
+  return `<div class="toprow"><span class="grip" data-drag title="Drag to move · double-click to put it back at the top centre">⠿</span><div class="tabs">${tabs}${ai}${ppl}<button class="tab add" data-act="addcat" title="Add a category">${ICON.plus}</button></div>
     ${S.autostart && S.autostart.available ? `<button class="quit power${S.autostart.enabled ? " on" : ""}" data-act="startup" title="${esc(S.autostart.label)}: ${S.autostart.enabled ? "on" : "off"}">${ICON.power}</button>` : ""}
     <button class="quit" data-act="askquit" title="Quit KaizeNotch">${ICON.close}</button></div>`;
 }
@@ -971,6 +1101,7 @@ const acctActions = {
 function formHTML() {
   if (ui.startup) return startupFormHTML();
   if (ui.people) return peopleFormHTML();
+  if (ui.nine) return nineFormHTML();
   if (ui.praying) return prayerFormHTML();
   if (ui.quitting) {
     return `<div class="form">
@@ -1014,6 +1145,7 @@ function formHTML() {
 
 function renderPanel() {
   if (ui.tab === PEOPLE_TAB && !account.signedIn) leavePeople();   // logged out somewhere else
+  if (ui.tab === AI_TAB && !nine.connected) leaveAI();
   const list = S.subjects.filter((s) => s.category === ui.tab);
   const add = ui.adding
     ? `<div class="tile add" style="padding:8px"><input type="text" id="newName" maxlength="${MAX_NAME}" placeholder="Name, then Enter" value="${esc(ui.newName)}" style="width:100%;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px;outline:none"></div>`
@@ -1024,7 +1156,7 @@ function renderPanel() {
   const sel = active && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
   const strip = document.querySelector("#panel .tabs"), keepScroll = strip ? strip.scrollLeft : 0;
   $("#panel").innerHTML = `${gotHTML()}${statusHTML()}${tabsHTML()}${formHTML()}
-    ${onPeople() ? peopleTabHTML() : `<div class="grid${enterGrid ? " enter" : ""}">${list.map(tileHTML).join("")}${add}</div>`}
+    ${onPeople() ? peopleTabHTML() : onAI() ? aiTabHTML() : `<div class="grid${enterGrid ? " enter" : ""}">${list.map(tileHTML).join("")}${add}</div>`}
     <div class="foot">${foot}<span class="links">${S.prayer ? `<button data-act="pray" title="Prayer times">${MOON}${(() => { const n = nextPrayer(); return n ? esc(n.name) + " " + esc(n.label) : "Prayer times"; })()}</button>` : ""}${share.available ? `<button data-act="share" title="Share my report on the web">${share.state === "on" ? '<span class="live"></span>Sharing' : ICON.share + "Share"}</button>` : ""}${account.available ? `<button data-act="people" title="People: who is focusing now">${account.signedIn && account.show ? '<span class="live"></span>' : PERSON}People</button>` : ""}<button data-act="report" title="Open my report">${ICON.chart}Report</button></span></div>`;
   enterGrid = false;
   const again = keepId ? document.getElementById(keepId) : keepAct ? document.querySelector(`#panel .form [data-act="${keepAct}"]`) : null;
@@ -1040,7 +1172,7 @@ function renderPanel() {
   }
   // forms and the status row animate in only when they are new, not on every redraw
   const form = document.querySelector("#panel .form"), status = document.querySelector("#panel .status");
-  const formKind = ui.startup ? "startup" : ui.people ? "people:" + (account.signedIn ? "in" : ui.acct.mode) : ui.praying ? "pray" : ui.quitting ? "quit" : ui.sharing ? "share" : ui.addingCat ? "cat" : ui.editing !== null ? "edit" : ui.choosing ? "choose:" + ui.choosing.name : S.autostart && S.autostart.ask ? "offer" : "";
+  const formKind = ui.startup ? "startup" : ui.nine ? "nine" : ui.people ? "people:" + (account.signedIn ? "in" : ui.acct.mode) : ui.praying ? "pray" : ui.quitting ? "quit" : ui.sharing ? "share" : ui.addingCat ? "cat" : ui.editing !== null ? "edit" : ui.choosing ? "choose:" + ui.choosing.name : S.autostart && S.autostart.ask ? "offer" : "";
   const statusKind = run ? "run:" + run.name : rest ? "rest" : lastPray;
   if (form && formKind !== lastForm) form.classList.add("enter");
   if (status && statusKind !== lastStatus) status.classList.add("enter");
@@ -1112,6 +1244,7 @@ function renderClockOnly() {
   const stamp = text + "|" + cls;
   if (stamp === lastTick) return;                 // four ticks a second, one change a second
   lastTick = stamp;
+  syncGlow();
   const pill = $("#pill");
   if (pill.className.replace(" swap", "") !== cls) pill.className = cls;   // only when it changes, so the motion is not restarted
   const p = progress();
@@ -1175,6 +1308,7 @@ let overGrip = false;   // the mouse is on the pill's grip (its left end): the p
 
 // Is this point (page pixels) on the grip of the closed pill? A little wider than the dots, for an easy aim.
 const GRIP_ZONE = 26;
+const PILL_REACH = 46;
 function gripAt(x, y) {
   if (ui.open) return false;
   const r = $("#pill").getBoundingClientRect();
@@ -1183,6 +1317,7 @@ function gripAt(x, y) {
 
 // inside: the mouse is over the window. x, y: where (page pixels), when known. again: act even if nothing changed.
 function setHover(inside, x, y, again) {
+  if (inside && !ui.open && y > PILL_REACH) inside = false;   // on the glow's room below the pill, not on the pill
   const was = hovering, wasGrip = overGrip;
   hovering = inside;
   if (!inside) overGrip = false;
@@ -1206,7 +1341,13 @@ function setHover(inside, x, y, again) {
 
 // The shape grows from the pill to the panel and back (CSS, on a spring) while what is inside comes
 // into focus; the window only makes room before and gives it back after.
+let nineOffer = false;    // shown the next time the panel is opened, never by itself
 function openPanel() {
+  if (nineOffer && !ui.nine && !typing() && !ui.choosing) {
+    nineOffer = false;
+    ui.nine = { address: nine.defaultAddress, password: "", problem: "", busy: false, offer: true };
+    invoke("nine_offer_answered").catch(() => {});
+  }
   const notch = $("#notch");
   ui.open = true;
   closing = false;
@@ -1242,7 +1383,7 @@ function closePanel() {
     lastHeight = 0;
     notch.classList.remove("closing");
     render();
-    invoke("set_expanded", { expanded: false, wide: pillWide });
+    invoke("set_expanded", { expanded: false, wide: pillWide, glow: glowRoom });
   }, 430);
 }
 // Rust says where the mouse is in screen pixels from the window's corner; the page thinks in its own pixels
@@ -1279,7 +1420,7 @@ document.addEventListener("click", async (ev) => {
     case "pause": togglePause(); break;
     case "stop": await stop(false); break;
     case "skip": endBreak(false); break;
-    case "tab": if (ui.tab !== el.dataset.key) enterGrid = true; ui.tab = el.dataset.key; ui.adding = false; render(); if (onPeople()) loadPeople(); break;
+    case "tab": if (ui.tab !== el.dataset.key) enterGrid = true; ui.tab = el.dataset.key; ui.adding = false; if (onAI()) { showAI(); break; } render(); if (onPeople()) loadPeople(); break;
     case "rmcat": await removeCategory(el.dataset.key); break;
     case "add": ui.editing = null; ui.adding = true; render(); focusFirstInput(); break;
     case "addcat": ui.addingCat = true; ui.catName = ""; ui.catProblem = ""; render(); focusFirstInput(); break;
@@ -1303,6 +1444,11 @@ document.addEventListener("click", async (ev) => {
     case "praystart": { const r = reminder(); if (r && r.hit) { prayDismissed = r.key; start(r.hit.s, r.hit.option); } break; }
     case "praytick": { const r = reminder(); if (r && r.hit) await checkIn(r.hit.s, r.hit.option); break; }
     case "praydismiss": { const r = reminder(); if (r) prayDismissed = r.key; render(); break; }
+    case "aiform": openNineForm(); break;
+    case "aiconnect": await connectNine(); break;
+    case "airefresh": invoke("nine_refresh", { force: true }).catch(() => {}); break;
+    case "aiopen": invoke("nine_open"); break;
+    case "aioff": nine = await invoke("nine_disconnect"); leaveAI(); enterGrid = true; flash("9router disconnected", 3); break;
     case "startup": cancelEdit(); ui.startup = true; render(); break;
     case "autoyes": await setStartup(true); break;
     case "autolater":
@@ -1392,6 +1538,8 @@ document.addEventListener("input", (ev) => {
   if (t.id === "editCat") { ui.edit.category = t.value; render(); }
   if (t.id === "audAdd") ui.audAdd = t.value;
   if (t.id === "nudgeText") ui.nudgeText = t.value;
+  if (t.id === "aiAddr" && ui.nine) ui.nine.address = t.value;
+  if (t.id === "aiPass" && ui.nine) ui.nine.password = t.value;
   if (t.id === "acName") ui.acct.name = t.value;
   if (t.id === "acNew") {      // the Change button wakes up when the name is a different one
     ui.acct.newName = t.value;
@@ -1426,6 +1574,8 @@ document.addEventListener("change", async (ev) => {
     render();
   }
   if (ev.target.id === "editHabit") ui.edit.isHabit = ev.target.checked;
+  if (ev.target.id === "aiPick") { ev.target.blur(); nine = await invoke("nine_on_pill", { choice: ev.target.value }); render(); }
+  if (ev.target.id === "aiGlow") { nine = await invoke("nine_glow", { on: ev.target.checked }); render(); }
   if (ev.target.id === "autoOn") await setStartup(ev.target.checked);
   if (ev.target.id === "allowCustom") {
     const on = ev.target.checked;
@@ -1447,6 +1597,7 @@ document.addEventListener("keydown", async (ev) => {
     const m = ui.acct.mode;
     await acctActions[m === "signup" ? "accreate" : m === "code" ? "acconfirm" : m === "reset" ? "acreset" : "aclogin"]();
   }
+  else if (id === "aiAddr" || id === "aiPass") await connectNine();
   else if (id === "acNew") { if ((ui.acct.newName || "").trim() && ui.acct.newName.trim() !== account.username) await acctActions.acrename(); }
   else if (id === "nudgeText") { if (ui.nudgeTo) await sendOwn(ui.nudgeTo); }
   else if (id === "audAdd") await addAllowed();
@@ -1615,8 +1766,11 @@ listen("autostart", () => refreshState());
   setGlass(S.transparent);
   share = await invoke("share_info");
   account = await invoke("account_info").catch(() => account);
+  nine = await invoke("nine_info").catch(() => nine);
   render();
   invoke("speed_page_ready", { ms: performance.now() }).catch(() => {});   // for the speed log (perf/speed.ipynb)
   update = await invoke("latest_version").catch(() => null);
   if (update) render();
+  // a 9router is running on this computer: offered once, ever. Not over the start-with-Windows question.
+  if (!nine.connected && !(S.autostart && S.autostart.ask) && await invoke("nine_should_offer").catch(() => false)) nineOffer = true;
 })();

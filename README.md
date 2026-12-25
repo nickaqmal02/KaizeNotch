@@ -82,6 +82,29 @@ type the latitude and longitude) and the method used where you live.
 - The times are worked out on your computer from the place and the date. Nothing is sent anywhere.
   They can differ from your mosque's timetable by a few minutes.
 
+## AI quota and the glow (off until you connect it)
+
+If you run your own [9router](https://www.npmjs.com/package/9router), KaizeNotch can show how much of each AI
+account's limit is left, and glow while an AI request is running. This works the same as on the Mac.
+
+- **Connect:** tray icon → **Connect Your 9router…**, then type its address (`http://127.0.0.1:20128` when it runs on
+  this computer) and its dashboard password. If a 9router is already running on this computer, the
+  panel offers it once.
+- **On the pill:** the limit closest to running out, for example **Claude 5h · 82%**: green from 50%,
+  orange from 20%, red under that. During a session it is a small oval beside the clock.
+- **The AI tab** has every limit with the time until it resets, the prepaid balance of accounts like
+  DeepSeek, and 9router's own cost estimate (not a bill). There you also choose what the pill shows
+  (nothing, the lowest of all, or one account).
+- **The glow:** while a request runs through 9router, the pill glows in and out: lilac for Claude,
+  teal for Codex, purple for the others. It gives way when a session is paused or its clock is
+  running out. Switch it off with **Glow while AI works**. With Windows' animation effects off it
+  is still, not breathing.
+- **Private:** the address and your choices are in `ninerouter.json`; the password is in Windows
+  Credential Manager. Nothing from 9router is in your shared report or the People list. A 9router on
+  another computer must use `https://`, so the password never crosses the network readable.
+- 9router does not publish these calls as an API, so an update of it can break this. The tab then says
+  so, and the rest of KaizeNotch carries on.
+
 ## Start with Windows (off until you say yes)
 
 KaizeNotch can open by itself when you sign in to Windows. It never switches this on without asking:
@@ -117,7 +140,8 @@ Everything stays on your computer, in plain files:
 
 `subjects.json` (activities), `categories.json` (your tabs), `study_sessions.csv` (one row per
 session), `report.html` (the report, rebuilt after every session), `window.json` (where you dragged the pill)
-`prayer.json` (your place and method for prayer times), `autostart.json` (whether you were asked about starting with Windows)
+`prayer.json` (your place and method for prayer times), `autostart.json` (whether you were asked about starting with Windows),
+`ninerouter.json` (your 9router's address and what to show, if you connected one)
 and `speed.jsonl` (the speed log, below).
 
 ### Speed log
@@ -138,6 +162,7 @@ another computer's numbers, copy its `speed.jsonl` into `perf/logs/`.
 
 The only thing the app does on the internet without being asked is a check, at start and every six
 hours, of where GitHub's "latest release" points. Nothing about you is sent.
+(At start it also looks for a 9router on this same computer, until it has offered to connect one; that never leaves it.)
 
 ## Sharing (off until you turn it on)
 
@@ -187,6 +212,7 @@ Environment variables for testing: `KAIZENOTCH_DATA` (another data folder), `KAI
 | Start with Windows | `src-tauri/src/autostart.rs` | The Run-key entry (quoted path, per user), repair at start, the one-time question |
 | Setup program | `src-tauri/windows/hooks.nsh` | The setup's own Start with Windows question, and cleaning up on uninstall |
 | Account | `src-tauri/src/account.rs` | Log in, who sees me, change username, the People list, nudges |
+| AI quota | `src-tauri/src/ninerouter.rs` | The owner's own 9router: connect, limits, the live stream behind the glow |
 | Speed log | `src-tauri/src/speed.rs`, `perf/speed.ipynb` | Times each step into `speed.jsonl`; the notebook reads it |
 
 Built with [Tauri 2](https://tauri.app): Rust underneath, the system web view for the interface.
