@@ -714,10 +714,13 @@ impl Account {
         }
     }
 
-    pub async fn log_out(&self) {
+    // An error, still logged in, when the service could not take this person off the People list.
+    // anyway: log out all the same (the name then stays in the list).
+    pub async fn log_out(&self, anyway: bool) -> Result<(), Problem> {
         // leave the list first: nobody should stay shown with a status that can no longer change
-        if self.shown() {
-            let _ = self.set_show(false).await;
+        // (a log in that was refused for good has been forgotten by then: nothing left to do)
+        if self.shown() && self.set_show(false).await.is_err() && self.shown() && !anyway {
+            return Err(Problem::plain("KaizeNotch could not take you off the People list, so your name still shows there. Check your internet and try again. If you log out anyway, your name stays in the list until you log in again and choose Private."));
         }
         let username = self
             .inner
@@ -735,6 +738,7 @@ impl Account {
                 .await;
         }
         self.forget();
+        Ok(())
     }
 
     // The account is deleted at the sign-in service, and its row in the list with it
@@ -1322,6 +1326,30 @@ mod tests {
         assert_eq!(read_key(service, user).as_deref(), Some("short-key"));
         delete_key(service, user);
         assert_eq!(read_key(service, user), None);
+    }
+
+    // Nobody answers at these addresses: the name is still in the list, so the log in stays
+    #[test]
+    fn logging_out_says_so_when_the_name_is_still_in_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let nobody = "http://127.0.0.1:1".to_string();
+        let mut a = Account::new(nobody.clone(), dir.path().to_path_buf()).unwrap();
+        a.signin = nobody;
+        {
+            let mut i = a.inner.lock().unwrap();
+            i.saved = Some(Saved {
+                username: "test_user_log_out".into(),
+                show: true,
+                ..Saved::default()
+            });
+            i.access = Some(("t".into(), Instant::now() + Duration::from_secs(60)));
+        }
+        tauri::async_runtime::block_on(async {
+            assert!(a.log_out(false).await.is_err());
+            assert_eq!(a.view()["signedIn"], true);
+            assert!(a.log_out(true).await.is_ok());
+            assert_eq!(a.view()["signedIn"], false);
+        });
     }
 
     #[test]
