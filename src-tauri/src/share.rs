@@ -22,6 +22,14 @@ pub const KEYRING_SERVICE: &str = "KaizeNotch.share";
 // in a row) go up together in the next upload instead of one each.
 pub const MIN_INTERVAL_SECS: i64 = 12;
 
+const FILE: &str = "share.json";
+// Stop was pressed and the service has not confirmed it yet. A file of its own, so that an older version
+// of the app finds no share.json and does not start updating the page again.
+const STOPPING_FILE: &str = "share-stopping.json";
+// cloud/stack.py: the service deletes a report 90 days after its last update
+const BY_ITSELF: &str = "It goes offline by itself 90 days after its last update.";
+const CANNOT_READ: &str = "The page is online but cannot be updated: KaizeNotch could not read the link's key from the system credential store.";
+
 // Where the share service lives. KAIZENOTCH_API overrides it (testing); https only, or a local server.
 pub const DEFAULT_API: &str =
     "https://hsjsnyta2wxq6c5xrbgefn5jde0yqonm.lambda-url.ap-southeast-1.on.aws/";
@@ -82,22 +90,33 @@ pub enum View {
         url: String,
         last_upload: Option<DateTime<Utc>>,
     },
+    // Stop was pressed, but the page may still be online
+    Stopping {
+        url: String,
+    },
 }
 
 pub struct Share {
     api: String,
     folder: PathBuf,
     client: reqwest::Client,
+    keys: Box<dyn Keys>,
     inner: Mutex<Inner>,
 }
 
+#[derive(Default)]
 struct Inner {
     saved: Option<Saved>,
     working: bool,
     pending: bool,
     pub last_error: Option<String>,
     now_latest: Option<serde_json::Value>, // the newest "doing now" status not sent yet
-    now_busy: bool,                        // one sender at a time
+    now_busy: bool,
+    stopping: bool,     // no uploads any more; the page is going offline
+    stop_unsaved: bool, // ...but the next launch will not know it
+    stop_busy: bool,
+    stop_tries: u32,
+    retrying: bool, // the loop that tries again is running
 }
 
 #[derive(Debug)]
@@ -105,6 +124,7 @@ pub enum ShareError {
     BadReply,
     Keychain,
     Gone,
+    WrongKey,
     TooBig,
     TooSoon,
     Server(u16),
@@ -119,6 +139,7 @@ impl ShareError {
                 "Could not save the link's key in the system credential store.".into()
             }
             ShareError::Gone => "This link is no longer active.".into(),
+            ShareError::WrongKey => "The share service does not accept this link's key.".into(),
             ShareError::TooBig => "Your report is too large to share.".into(),
             ShareError::TooSoon => "Uploaded very recently; it will try again shortly.".into(),
             ShareError::Server(c) => {
@@ -131,36 +152,90 @@ impl ShareError {
     }
 }
 
-fn keyring_entry(account: &str) -> Option<keyring::Entry> {
-    keyring::Entry::new(KEYRING_SERVICE, account).ok()
+// What came of reading the link's key. Only Missing means that this computer cannot have it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Key {
+    Found(String),
+    Missing,
+    Refused, // the store did not answer: the key is still there
+}
+
+// Where the key is kept: the system's credential store, or (in tests) memory
+pub trait Keys: Send + Sync {
+    fn save(&self, share_id: &str, secret: &str) -> bool;
+    fn read(&self, share_id: &str) -> Key;
+    fn delete(&self, share_id: &str);
+}
+
+pub struct CredentialStore;
+
+impl Keys for CredentialStore {
+    fn save(&self, share_id: &str, secret: &str) -> bool {
+        keyring::Entry::new(KEYRING_SERVICE, share_id)
+            .and_then(|e| e.set_password(secret))
+            .is_ok()
+    }
+    fn read(&self, share_id: &str) -> Key {
+        match keyring::Entry::new(KEYRING_SERVICE, share_id).and_then(|e| e.get_password()) {
+            Ok(secret) => Key::Found(secret),
+            Err(keyring::Error::NoEntry) => Key::Missing,
+            Err(_) => Key::Refused,
+        }
+    }
+    fn delete(&self, share_id: &str) {
+        if let Ok(e) = keyring::Entry::new(KEYRING_SERVICE, share_id) {
+            let _ = e.delete_credential();
+        }
+    }
+}
+
+impl Inner {
+    // Is this still the link that is on? (asked after every wait: Stop may have been pressed meanwhile)
+    fn still_on(&self, share_id: &str) -> bool {
+        !self.stopping && self.saved.as_ref().is_some_and(|s| s.share_id == share_id)
+    }
 }
 
 impl Share {
     pub fn new(api: String, folder: PathBuf) -> Share {
+        Share::with_keys(api, folder, Box::new(CredentialStore))
+    }
+
+    fn with_keys(api: String, folder: PathBuf, keys: Box<dyn Keys>) -> Share {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
             .unwrap_or_default();
-        let saved: Option<Saved> = std::fs::read_to_string(folder.join("share.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .filter(|s: &Saved| allowed_link(&s.url, &s.share_id))
-            .filter(|s: &Saved| {
-                keyring_entry(&s.share_id)
-                    .and_then(|e| e.get_password().ok())
-                    .is_some()
-            });
+        let load = |file: &str| {
+            std::fs::read_to_string(folder.join(file))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .filter(|s: &Saved| allowed_link(&s.url, &s.share_id))
+        };
+        let left = load(STOPPING_FILE);
+        let stopping = left.is_some();
+        let found = left.or_else(|| load(FILE)).map(|s| {
+            let key = keys.read(&s.share_id);
+            (s, key)
+        });
+        // No key at all: the files came from another computer, and that one looks after its page
+        let found = found.filter(|(_, key)| *key != Key::Missing);
+        let refused = matches!(found, Some((_, Key::Refused)));
+        let last_error = if stopping && found.is_none() {
+            Some(format!("Sharing was being stopped, but the link's key is not on this computer, so KaizeNotch cannot take the page down from here. {BY_ITSELF}"))
+        } else {
+            (refused && !stopping).then(|| CANNOT_READ.to_string())
+        };
         Share {
             api,
             folder,
             client,
+            keys,
             inner: Mutex::new(Inner {
-                saved,
-                working: false,
-                pending: false,
-                last_error: None,
-                now_latest: None,
-                now_busy: false,
+                stopping: stopping && found.is_some(),
+                saved: found.map(|(s, _)| s),
+                last_error,
+                ..Inner::default()
             }),
         }
     }
@@ -171,6 +246,7 @@ impl Share {
             return View::Working;
         }
         match &i.saved {
+            Some(s) if i.stopping => View::Stopping { url: s.url.clone() },
             Some(s) => View::On {
                 url: s.url.clone(),
                 last_upload: s.last_upload,
@@ -183,7 +259,8 @@ impl Share {
         self.inner.lock().unwrap().last_error.clone()
     }
     pub fn is_on(&self) -> bool {
-        self.inner.lock().unwrap().saved.is_some()
+        let i = self.inner.lock().unwrap();
+        i.saved.is_some() && !i.stopping
     }
     pub fn link(&self) -> Option<String> {
         self.inner
@@ -194,26 +271,50 @@ impl Share {
             .map(|s| s.url.clone())
     }
 
+    // The link and its key while sharing is on; None once Stop was pressed
     fn secret(&self) -> Option<(Saved, String)> {
-        let saved = self.inner.lock().unwrap().saved.clone()?;
-        let secret = keyring_entry(&saved.share_id)?.get_password().ok()?;
-        Some((saved, secret))
-    }
-
-    fn persist(&self, saved: &Saved) {
-        if let Ok(text) = serde_json::to_string_pretty(saved) {
-            let _ = write_atomic(&self.folder.join("share.json"), text.as_bytes());
+        let saved = {
+            let i = self.inner.lock().unwrap();
+            i.saved.clone().filter(|_| !i.stopping)?
+        };
+        match self.keys.read(&saved.share_id) {
+            Key::Found(secret) => Some((saved, secret)),
+            _ => None,
         }
     }
 
-    fn forget(&self) {
-        let mut i = self.inner.lock().unwrap();
+    // Called with the lock held, so a slower upload can never write over what Stop has just written.
+    // One file at a time: the other one is about an earlier link, or about this one before Stop was
+    // pressed, and goes only once this one is safely there. false: it could not be saved.
+    fn persist(&self, i: &Inner) -> bool {
+        let Some(text) = i
+            .saved
+            .as_ref()
+            .and_then(|s| serde_json::to_string_pretty(s).ok())
+        else {
+            return false;
+        };
+        let (file, other) = if i.stopping {
+            (STOPPING_FILE, FILE)
+        } else {
+            (FILE, STOPPING_FILE)
+        };
+        let saved = write_atomic(&self.folder.join(file), text.as_bytes()).is_ok();
+        if saved {
+            let _ = std::fs::remove_file(self.folder.join(other));
+        }
+        saved
+    }
+
+    fn forget(&self, i: &mut Inner) {
         if let Some(s) = i.saved.take() {
-            if let Some(e) = keyring_entry(&s.share_id) {
-                let _ = e.delete_credential();
-            }
+            self.keys.delete(&s.share_id);
         }
-        let _ = std::fs::remove_file(self.folder.join("share.json"));
+        i.stopping = false;
+        i.stop_tries = 0;
+        for file in [FILE, STOPPING_FILE] {
+            let _ = std::fs::remove_file(self.folder.join(file));
+        }
     }
 
     // One retry after a gateway error or a dropped connection: the service's first reply after a quiet
@@ -274,7 +375,16 @@ impl Share {
         let resp = req.send().await.map_err(|_| ShareError::Network)?;
         match resp.status().as_u16() {
             200..=299 => Ok(resp.json().await.unwrap_or(serde_json::Value::Null)),
-            403 | 404 => Err(ShareError::Gone),
+            404 => Err(ShareError::Gone),
+            // Only the service's own no counts. AWS in front of it can answer 403 too, and that passes.
+            403 => {
+                let said: serde_json::Value = resp.json().await.unwrap_or_default();
+                Err(if said["error"] == "wrong key" {
+                    ShareError::WrongKey
+                } else {
+                    ShareError::Server(403)
+                })
+            }
             413 => Err(ShareError::TooBig),
             429 => Err(ShareError::TooSoon),
             c => Err(ShareError::Server(c)),
@@ -309,10 +419,9 @@ impl Share {
             if !allowed_link(url, id) {
                 return Err(ShareError::BadReply);
             }
-            keyring_entry(id)
-                .ok_or(ShareError::Keychain)?
-                .set_password(secret)
-                .map_err(|_| ShareError::Keychain)?;
+            if !self.keys.save(id, secret) {
+                return Err(ShareError::Keychain);
+            }
             let saved = Saved {
                 share_id: id.into(),
                 url: url.into(),
@@ -321,8 +430,9 @@ impl Share {
                 live: true,
                 sessions: true,
             };
-            self.persist(&saved);
-            self.inner.lock().unwrap().saved = Some(saved);
+            let mut i = self.inner.lock().unwrap();
+            i.saved = Some(saved);
+            self.persist(&i);
             Ok(())
         }
         .await;
@@ -335,36 +445,90 @@ impl Share {
         }
     }
 
-    // Turn sharing off: the server deletes the copy and revokes the secret; this computer forgets both
+    // Turn sharing off. Nothing is sent from now on. The link's key is kept until the service says that
+    // the page is gone; until then this is tried again and again (keep_stopping in lib.rs), also after
+    // the app was closed. Pressed again: tries now.
     pub async fn stop(&self) {
-        let Some((saved, secret)) = self.secret() else {
-            self.forget();
-            return;
+        {
+            let mut i = self.inner.lock().unwrap();
+            if i.saved.is_none() {
+                return;
+            }
+            i.stopping = true;
+            i.now_latest = None;
+            i.last_error = None;
+            i.stop_unsaved = !self.persist(&i);
+        }
+        self.finish_stopping().await;
+    }
+
+    pub async fn finish_stopping(&self) {
+        let saved = {
+            let mut i = self.inner.lock().unwrap();
+            let Some(saved) = i.saved.clone().filter(|_| i.stopping && !i.stop_busy) else {
+                return;
+            };
+            i.stop_busy = true;
+            saved
         };
-        self.inner.lock().unwrap().working = true;
-        let res = self
-            .call(
-                reqwest::Method::POST,
-                "stop",
-                b"{}".to_vec(),
-                Some((&saved.share_id, &secret)),
-            )
-            .await;
-        let mut err = None;
-        if let Err(e) = res {
-            if !matches!(e, ShareError::Gone) {
-                err = Some("Stopped on this computer. The page goes offline once the server is reachable again.".to_string());
+        // (gone, what to say)
+        let (gone, say) = match self.keys.read(&saved.share_id) {
+            Key::Missing => (true, Some(format!("The link's key is gone, so KaizeNotch cannot take the page down. {BY_ITSELF}"))),
+            Key::Refused => (false, Some("The page is still online: KaizeNotch could not read the link's key from the system credential store. It keeps trying.".to_string())),
+            Key::Found(secret) => {
+                let auth = Some((saved.share_id.as_str(), secret.as_str()));
+                match self
+                    .call(reqwest::Method::POST, "stop", b"{}".to_vec(), auth)
+                    .await
+                {
+                    Ok(_) | Err(ShareError::Gone) => (true, None),
+                    Err(ShareError::WrongKey) => (true, Some(format!("The share service does not accept this link's key, so KaizeNotch cannot take the page down. {BY_ITSELF}"))),
+                    Err(_) => (false, Some("The page is still online: the share service could not be reached. KaizeNotch keeps trying until it is gone.".to_string())),
+                }
+            }
+        };
+        let mut i = self.inner.lock().unwrap();
+        i.stop_busy = false;
+        i.last_error = say;
+        if gone {
+            self.forget(&mut i);
+        } else {
+            i.stop_tries += 1;
+            if i.stop_unsaved {
+                if let Some(say) = i.last_error.as_mut() {
+                    say.push_str(
+                        " Keep KaizeNotch open until then: it could not save this on your disk.",
+                    );
+                }
             }
         }
-        self.forget();
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.inner.lock().unwrap().stopping
+    }
+
+    // One loop at a time tries again. true: the caller is that loop, until next_try() says None.
+    pub fn claim_retry(&self) -> bool {
         let mut i = self.inner.lock().unwrap();
-        i.working = false;
-        i.last_error = err;
+        i.stopping && !std::mem::replace(&mut i.retrying, true)
+    }
+
+    // How long to wait before the next try: half a minute, then longer, five minutes at most
+    pub fn next_try(&self) -> Option<Duration> {
+        let mut i = self.inner.lock().unwrap();
+        if !i.stopping {
+            i.retrying = false;
+            return None;
+        }
+        Some(Duration::from_secs(
+            (30u64 << i.stop_tries.saturating_sub(1).min(4)).min(300),
+        ))
     }
 
     // Upload when the report changed. Returns how long to wait before trying again, if it is too soon.
     pub async fn upload(&self, force: bool) -> Option<Duration> {
-        let (mut saved, secret) = self.secret()?;
+        let (saved, secret) = self.secret()?;
         let data = report::json_bytes_shared(&Store::new(&self.folder), saved.sessions);
         let hash = format!("{:x}", Sha256::digest(&data));
         if !force {
@@ -387,26 +551,36 @@ impl Share {
             )
             .await
         {
+            // Only these two: a switch flipped, or Stop pressed, during the upload must stay that way
             Ok(_) => {
-                saved.last_upload = Some(Utc::now());
-                saved.last_hash = Some(hash);
-                self.persist(&saved);
                 let mut i = self.inner.lock().unwrap();
-                i.saved = Some(saved);
-                i.last_error = None;
+                if i.still_on(&saved.share_id) {
+                    if let Some(s) = i.saved.as_mut() {
+                        s.last_upload = Some(Utc::now());
+                        s.last_hash = Some(hash);
+                    }
+                    self.persist(&i);
+                    i.last_error = None;
+                }
                 None
             }
             Err(ShareError::Gone) => {
-                self.forget();
-                self.inner.lock().unwrap().last_error = Some(
-                    "This link was stopped on the server. Turn sharing on again for a new link."
-                        .into(),
-                );
+                let mut i = self.inner.lock().unwrap();
+                if i.still_on(&saved.share_id) {
+                    self.forget(&mut i);
+                    i.last_error = Some(
+                        "This link was stopped on the server. Turn sharing on again for a new link."
+                            .into(),
+                    );
+                }
                 None
             }
             Err(ShareError::TooSoon) => Some(Duration::from_secs(30)),
             Err(e) => {
-                self.inner.lock().unwrap().last_error = Some(e.message());
+                let mut i = self.inner.lock().unwrap();
+                if i.still_on(&saved.share_id) {
+                    i.last_error = Some(e.message());
+                }
                 None
             }
         }
@@ -434,16 +608,11 @@ impl Share {
 
     // The next upload carries the session list, or leaves it out
     pub fn set_sessions(&self, on: bool) {
-        let saved = {
-            let mut i = self.inner.lock().unwrap();
-            if let Some(s) = i.saved.as_mut() {
-                s.sessions = on;
-            }
-            i.saved.clone()
-        };
-        if let Some(s) = saved {
-            self.persist(&s);
+        let mut i = self.inner.lock().unwrap();
+        if let Some(s) = i.saved.as_mut() {
+            s.sessions = on;
         }
+        self.persist(&i);
     }
 
     // Turning it off also clears what the page shows
@@ -451,16 +620,11 @@ impl Share {
         if !on {
             let _ = self.send_now(serde_json::json!({"state": "idle"})).await;
         }
-        let saved = {
-            let mut i = self.inner.lock().unwrap();
-            if let Some(s) = i.saved.as_mut() {
-                s.live = on;
-            }
-            i.saved.clone()
-        };
-        if let Some(s) = saved {
-            self.persist(&s);
+        let mut i = self.inner.lock().unwrap();
+        if let Some(s) = i.saved.as_mut() {
+            s.live = on;
         }
+        self.persist(&i);
     }
 
     // What is running now (or {"state":"idle"}). Only when sharing is on and the owner allows it.
@@ -553,6 +717,9 @@ impl Share {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
 
     #[test]
     fn plain_http_is_only_for_this_computer() {
@@ -598,6 +765,301 @@ mod tests {
         let share = Share::new("https://example.invalid".into(), dir.path().to_path_buf());
         assert_eq!(share.view(), View::Off);
         assert!(!share.is_on());
+    }
+
+    // ---- Stop, when the service, the internet or the credential store does not help. Against a made-up
+    // service on this computer, with the key in memory. ----
+
+    struct Memory(Mutex<Key>);
+    impl Keys for Arc<Memory> {
+        fn save(&self, _: &str, secret: &str) -> bool {
+            *self.0.lock().unwrap() = Key::Found(secret.into());
+            true
+        }
+        fn read(&self, _: &str) -> Key {
+            self.0.lock().unwrap().clone()
+        }
+        fn delete(&self, _: &str) {
+            *self.0.lock().unwrap() = Key::Missing;
+        }
+    }
+
+    #[derive(Clone)]
+    struct Service {
+        address: String,
+        answer: Arc<Mutex<(u16, &'static str)>>,
+        upload_answer: Arc<Mutex<Option<u16>>>, // an answer of its own for uploads
+        upload_takes: Arc<Mutex<Duration>>,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+    impl Service {
+        fn new() -> Service {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let f = Service {
+                address: format!("http://{}", server.local_addr().unwrap()),
+                answer: Arc::new(Mutex::new((200, "{}"))),
+                upload_takes: Arc::default(),
+                upload_answer: Arc::default(),
+                seen: Arc::default(),
+            };
+            let me = f.clone();
+            std::thread::spawn(move || {
+                for s in server.incoming().flatten() {
+                    let me = me.clone();
+                    std::thread::spawn(move || me.reply(s));
+                }
+            });
+            f
+        }
+        fn reply(&self, s: std::net::TcpStream) {
+            let mut r = BufReader::new(s);
+            let (mut first, mut length) = (String::new(), 0);
+            r.read_line(&mut first).unwrap();
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).unwrap_or(0) < 3 {
+                    break;
+                }
+                if let Some(v) = h.to_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            r.read_exact(&mut vec![0; length]).unwrap();
+            let call = first.rsplit_once(' ').unwrap().0.to_string();
+            self.seen.lock().unwrap().push(call.clone());
+            if call == "PUT /report" {
+                let takes = *self.upload_takes.lock().unwrap();
+                std::thread::sleep(takes);
+            }
+            let (mut code, mut text) = *self.answer.lock().unwrap();
+            if call == "PUT /report" {
+                code = self.upload_answer.lock().unwrap().unwrap_or(code);
+            } else if call == "POST /register" {
+                text = r#"{"shareId":"new456","secret":"s2","url":"https://x.test/r/new456"}"#;
+            }
+            let _ = write!(r.into_inner(), "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+        }
+        fn answers(&self, code: u16, text: &'static str) {
+            *self.answer.lock().unwrap() = (code, text);
+        }
+        fn seen(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    struct Case {
+        dir: tempfile::TempDir,
+        service: Service,
+        key: Arc<Memory>,
+    }
+    impl Case {
+        // a computer that is sharing already
+        fn new() -> Case {
+            let c = Case {
+                dir: tempfile::tempdir().unwrap(),
+                service: Service::new(),
+                key: Arc::new(Memory(Mutex::new(Key::Found("s1".into())))),
+            };
+            let file = r#"{"shareId":"abc123","url":"https://x.test/r/abc123","lastUpload":null,"lastHash":null}"#;
+            std::fs::write(c.dir.path().join(FILE), file).unwrap();
+            c
+        }
+        fn share(&self) -> Share {
+            Share::with_keys(
+                self.service.address.clone(),
+                self.dir.path().to_path_buf(),
+                Box::new(self.key.clone()),
+            )
+        }
+        fn has(&self, file: &str) -> bool {
+            self.dir.path().join(file).exists()
+        }
+        fn key(&self) -> Key {
+            self.key.0.lock().unwrap().clone()
+        }
+    }
+    fn wait<T>(f: impl std::future::Future<Output = T>) -> T {
+        tauri::async_runtime::block_on(f)
+    }
+    fn found() -> Key {
+        Key::Found("s1".into())
+    }
+    fn stopping() -> View {
+        View::Stopping {
+            url: "https://x.test/r/abc123".into(),
+        }
+    }
+
+    #[test]
+    fn stop_forgets_the_key_once_the_service_confirms() {
+        let c = Case::new();
+        let s = c.share();
+        assert!(s.is_on());
+        wait(s.stop());
+        assert_eq!((s.view(), s.last_error()), (View::Off, None));
+        assert_eq!(c.key(), Key::Missing);
+        assert!(!c.has(FILE) && !c.has(STOPPING_FILE));
+        assert!(!s.claim_retry());
+    }
+
+    #[test]
+    fn a_stop_that_did_not_arrive_keeps_the_key_and_is_finished_later() {
+        let c = Case::new();
+        c.service.answers(500, "{}");
+        let s = c.share();
+        wait(s.stop());
+        assert_eq!((s.view(), s.is_on(), c.key()), (stopping(), false, found()));
+        assert!(s.last_error().unwrap().contains("still online"));
+        // an older version of the app must find nothing to go on with
+        assert!(!c.has(FILE) && c.has(STOPPING_FILE));
+        // one loop tries again, waiting longer each time, five minutes at most
+        assert!(s.claim_retry() && !s.claim_retry());
+        let mut waits = vec![s.next_try().unwrap().as_secs()];
+        for _ in 0..5 {
+            wait(s.finish_stopping());
+            waits.push(s.next_try().unwrap().as_secs());
+        }
+        assert_eq!(waits, [30, 60, 120, 240, 300, 300]);
+        // the app is closed and opened again, and the service is back
+        c.service.answers(200, "{}");
+        let again = c.share();
+        assert!(again.is_stopping() && again.view() == stopping());
+        wait(again.finish_stopping());
+        assert_eq!((again.view(), again.last_error()), (View::Off, None));
+        assert!(c.key() == Key::Missing && !c.has(STOPPING_FILE));
+        assert_eq!(again.next_try(), None);
+    }
+
+    #[test]
+    fn no_internet_is_not_the_end_of_it_either() {
+        let c = Case::new();
+        let s = Share::with_keys(
+            "http://127.0.0.1:1".into(), // nobody answers there
+            c.dir.path().to_path_buf(),
+            Box::new(c.key.clone()),
+        );
+        wait(s.stop());
+        assert_eq!((s.view(), c.key()), (stopping(), found()));
+    }
+
+    #[test]
+    fn nothing_is_sent_and_no_new_link_is_made_while_stopping() {
+        let c = Case::new();
+        c.service.answers(500, "{}");
+        let s = c.share();
+        wait(s.stop());
+        c.service.seen.lock().unwrap().clear();
+        wait(async {
+            s.upload(true).await;
+            s.now(serde_json::json!({"state": "running"})).await;
+            s.set_live(false).await;
+            s.set_sessions(false);
+            s.start().await;
+        });
+        assert!(c.service.seen().is_empty());
+        assert_eq!((s.view(), c.key()), (stopping(), found()));
+        assert!(!c.has(FILE) && c.has(STOPPING_FILE));
+    }
+
+    #[test]
+    fn an_upload_that_ends_after_stop_does_not_turn_sharing_on_again() {
+        // the upload itself goes well, finds the link stopped, or fails; Stop arrives or does not
+        for (upload_answer, stop_answer) in [(200, 200), (200, 500), (404, 500), (500, 500)] {
+            let c = Case::new();
+            *c.service.upload_takes.lock().unwrap() = Duration::from_millis(300);
+            *c.service.upload_answer.lock().unwrap() = Some(upload_answer);
+            c.service.answers(stop_answer, "{}");
+            let s = Arc::new(c.share());
+            let upload = std::thread::spawn({
+                let s = s.clone();
+                move || wait(s.upload(true))
+            });
+            while c.service.seen().is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            wait(s.stop());
+            upload.join().unwrap();
+            let case = format!("upload {upload_answer}, stop {stop_answer}");
+            assert!(!s.is_on() && !c.has(FILE), "{case}");
+            assert_eq!(s.is_stopping(), stop_answer != 200, "{case}");
+            if stop_answer != 200 {
+                assert_eq!(c.key(), found(), "{case}");
+                assert!(s.last_error().unwrap().contains("still online"), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_old_stop_without_its_key_never_touches_a_new_link() {
+        let c = Case::new();
+        c.service.answers(500, "{}");
+        wait(c.share().stop());
+        *c.key.0.lock().unwrap() = Key::Missing;
+        c.service.answers(200, "{}");
+        let s = c.share();
+        assert_eq!(s.view(), View::Off);
+        assert!(s.last_error().unwrap().contains("not on this computer"));
+        wait(s.start());
+        assert!(s.is_on() && c.has(FILE) && !c.has(STOPPING_FILE));
+        // the next launch: the new link, with its own key
+        let again = c.share();
+        assert!(again.is_on());
+        assert_eq!(again.link().as_deref(), Some("https://x.test/r/new456"));
+        assert_eq!(c.key(), Key::Found("s2".into()));
+    }
+
+    #[test]
+    fn a_stop_that_cannot_be_saved_says_to_keep_the_app_open() {
+        let c = Case::new();
+        c.service.answers(500, "{}");
+        let s = c.share();
+        // a folder in the file's place: it cannot be written
+        std::fs::create_dir_all(c.dir.path().join(STOPPING_FILE).join("x")).unwrap();
+        wait(s.stop());
+        assert_eq!(s.view(), stopping());
+        assert!(s.last_error().unwrap().contains("Keep KaizeNotch open"));
+    }
+
+    #[test]
+    fn only_the_services_own_no_gives_up_the_key() {
+        let c = Case::new();
+        c.service.answers(403, r#"{"Message":"Forbidden"}"#); // AWS, not our service
+        let s = c.share();
+        wait(s.upload(true));
+        assert!(s.is_on() && c.key() == found());
+        wait(s.stop());
+        assert_eq!((s.view(), c.key()), (stopping(), found()));
+        c.service.answers(403, r#"{"error":"wrong key"}"#);
+        wait(s.stop());
+        assert_eq!(s.view(), View::Off);
+        assert!(s.last_error().unwrap().contains("90 days"));
+        // a link that is gone already is simply done
+        let c = Case::new();
+        c.service.answers(404, "{}");
+        let s = c.share();
+        wait(s.stop());
+        assert_eq!((s.view(), s.last_error()), (View::Off, None));
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_read_is_not_shown_as_off() {
+        let c = Case::new();
+        *c.key.0.lock().unwrap() = Key::Refused;
+        let s = c.share();
+        assert!(s.is_on() && s.last_error().is_some());
+        wait(s.stop());
+        assert_eq!(s.view(), stopping());
+        assert!(c.service.seen().is_empty());
+        *c.key.0.lock().unwrap() = found();
+        wait(s.stop());
+        assert_eq!(s.view(), View::Off);
+        assert_eq!(c.service.seen(), ["POST /stop"]);
+        // no key at all: the files came from another computer and are left alone
+        let c = Case::new();
+        *c.key.0.lock().unwrap() = Key::Missing;
+        let s = c.share();
+        wait(s.stop());
+        assert!(s.view() == View::Off && c.has(FILE) && c.service.seen().is_empty());
     }
 
     // Talks to the real share service and the system credential store, so it only runs when asked:

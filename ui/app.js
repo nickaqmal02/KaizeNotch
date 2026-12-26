@@ -28,7 +28,7 @@ const ui = {
   nudgeTo: null,                        // the person tapped in the People list: their row shows the messages to send
   nine: null,                           // the 9router form: { address, password, problem, busy }
   people: false,                        // the People form: log in or sign up, then the list
-  acct: { mode: "login", name: "", email: "", password: "", code: "", problem: "", note: "", busy: false, sure: false },
+  acct: { mode: "login", name: "", email: "", password: "", code: "", problem: "", note: "", busy: false, sure: false, stuck: false },
 };
 let account = { available: false, signedIn: false, show: false };   // from Rust: signedIn, username, show
 let people = null, peopleProblem = "", peopleSkew = 0;              // the list, and the server's clock minus ours (seconds)
@@ -610,7 +610,7 @@ function menuHTML() {
   const P = S.prayer && S.prayer.settings, A = S.autostart;
   return `<div class="menu" id="more">
     ${P ? item("pray", MOON, "Prayer times", P.enabled ? P.city : "Off") : ""}
-    ${share.available ? item("share", ICON.share, "Share", share.state === "on" ? "On" : "Off") : ""}
+    ${share.available ? item("share", ICON.share, "Share", ({ on: "On", stopping: "Stopping" })[share.state] || "Off") : ""}
     ${account.available ? item("people", PERSON, "People", account.signedIn ? account.username : "Log in") : ""}
     ${A && A.available ? item("startup", ICON.power, esc(A.label), A.enabled ? "On" : "Off") : ""}
     ${item("checkupdate", ICON.update, checking ? "Checking…" : "Check for updates", "v" + (S.version || "?"))}
@@ -622,7 +622,7 @@ function footHTML() {
   const link = (act, inner, title, extra = "") => `<button class="link" data-act="${act}" title="${esc(title)}"${extra}>${inner}</button>`;
   return `<div class="foot">${said || `<span class="total">${timeLabel(todayTotal())} today</span>${next ? link("pray", `${MOON}${esc(next.name)} ${esc(next.label)}`, "Prayer times") : ""}${FILL}`}
     ${update ? btn("update", "Update ↗", "primary tiny", ` title="v${esc(update)} is out: open the download page. With Scoop: quit KaizeNotch, then scoop update; scoop update kaizenotch"`) : ""}
-    ${share.state === "on" ? link("share", '<span class="live"></span>Sharing', "My report is shared on the web") : ""}
+    ${share.state === "on" ? link("share", '<span class="live"></span>Sharing', "My report is shared on the web") : share.state === "stopping" ? link("share", "Still online", "Sharing is being stopped, but the page may still be online") : ""}
     ${link("report", ICON.chart + "Report", "Open my report")}${link("more", ICON.more, "More", ` aria-label="More" aria-expanded="${ui.menu}"`)}</div>`;
 }
 
@@ -650,6 +650,11 @@ function shareHTML() {
       <label class="check"><input type="checkbox" id="shareSessions" ${share.sessions !== false ? "checked" : ""}> <span><b>Sessions:</b> show my list of sessions (with start and end times)</span></label>
       ${problemHTML(share.error)}
       <div class="actions">${btn("ask", "Stop sharing", "remove", ' data-what="share"')}${FILL}${btn("cancel", "Close")}${btn("shareopen", "Open")}${btn("sharecopy", "Copy link", "primary")}</div></div>`;
+  }
+  if (share.state === "stopping") {
+    return `<div class="form"><h2>Stopping</h2>
+      <p>Nothing is sent any more, but the page may still be online.</p>${problemHTML(share.error)}
+      <div class="actions">${FILL}${btn("cancel", "Close")}${btn("sharestop", "Try again now", "primary")}</div></div>`;
   }
   return `<div class="form"><h2>Share</h2>
     <p>Put a read-only copy of your report on the web and get a link for your phone or a friend.</p>
@@ -988,7 +993,7 @@ function peopleFormHTML() {
       <p>A new username is what other people see. You still log in with your email or your first username.</p>
       <p>Logging out takes you off the People list and makes this computer forget the account. You can log in again any time.</p>`,
       a.sure ? `${btn("acdelete", "Delete account", "danger", busy)}<b class="fill">Delete your account for good?</b>${btn("acnotsure", "Keep it")}`
-        : `${btn("acsure", "Delete…", "remove", ' title="Delete this account"')}${FILL}${btn("cancel", "Close")}${btn("aclogout", "Log out", "", busy)}`);
+        : `${btn("acsure", "Delete…", "remove", ' title="Delete this account"')}${FILL}${btn("cancel", "Close")}${btn("aclogout", a.stuck ? "Log out anyway" : "Log out", "", busy)}`);
   }
   if (a.mode === "signup") {
     return form("Sign up", "An account is optional. It lets you see who is focusing now, and be seen if you choose to.",
@@ -1052,7 +1057,10 @@ const acctActions = {
     a.note = "Your username is now " + account.username + ".";
     loadPeople();
   }),
-  aclogout: () => acct(async (a) => { account = await invoke("account_log_out"); forgetVoice(); ui.got = null; people = null; ui.allow = null; ui.audPick = null; ui.audAdd = ""; a.sure = false; leavePeople(); }),
+  aclogout: () => acct(async (a) => {
+    try { account = await invoke("account_log_out", { anyway: a.stuck }); } catch (err) { a.stuck = true; throw err; }
+    a.stuck = false; forgetVoice(); ui.got = null; people = null; ui.allow = null; ui.audPick = null; ui.audAdd = ""; a.sure = false; leavePeople();
+  }),
   acdelete: () => acct(async (a) => { account = await invoke("account_delete"); forgetVoice(); ui.got = null; people = null; a.sure = false; a.name = ""; leavePeople(); a.note = "Your account was deleted."; }),
 };
 // The form that is open, by name; "" when none is
@@ -1458,7 +1466,7 @@ document.addEventListener("click", async (ev) => {
       break;
     case "people": {
       cancelEdit();
-      ui.acct.problem = ui.acct.note = "";
+      ui.acct.problem = ui.acct.note = ""; ui.acct.stuck = false;
       account = await invoke("account_info");
       // logged in: the menu's button goes to the People tab; "Account" on that tab opens the form
       if (account.signedIn && !el.closest(".links")) { ui.tab = PEOPLE_TAB; render(); loadPeople(); break; }
@@ -1707,6 +1715,9 @@ listen("glass", (e) => setGlass(e.payload));
 const setDocked = (d) => $("#notch").classList.toggle("docked", !!d);
 listen("docked", (e) => setDocked(e.payload));
 invoke("is_docked").then(setDocked).catch(() => {});
+// Sharing was changed in the tray menu, or a page that had to go is gone: a button being pressed is not
+// rebuilt under the mouse, and half-typed words stay
+listen("share", (e) => { share = e.payload; if (!ui.open || pressing || (typing() && !ui.sharing)) renderPill(); else render(); });
 // Start with Windows was changed in the tray menu: the panel picks it up
 listen("autostart", () => refreshState());
 

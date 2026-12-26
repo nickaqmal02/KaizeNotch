@@ -257,6 +257,22 @@ async fn upload_with_retry(handle: AppHandle, share: Arc<Share>) {
     refresh_tray(&handle);
 }
 
+// Stop Sharing could not reach the service: try again until the page is gone, and tell the panel each time
+fn keep_stopping(handle: &AppHandle, share: Arc<Share>) {
+    if !share.claim_retry() {
+        return;
+    }
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Some(wait) = share.next_try() {
+            tokio::time::sleep(wait).await;
+            share.finish_stopping().await;
+            let _ = handle.emit("share", share_json(&handle.state::<App>()));
+            refresh_tray(&handle);
+        }
+    });
+}
+
 // MARK: commands
 
 #[tauri::command]
@@ -474,6 +490,7 @@ fn share_json(app: &App) -> serde_json::Value {
             Some(url),
             last_upload.map(|t| t.with_timezone(&Local).format("%d %b, %H:%M").to_string()),
         ),
+        View::Stopping { url } => ("stopping", Some(url), None),
     };
     serde_json::json!({"available": true, "state": state, "url": url, "updated": updated, "error": share.last_error(), "live": share.live(), "sessions": share.sessions()})
 }
@@ -498,6 +515,7 @@ async fn share_stop(handle: AppHandle) -> serde_json::Value {
     let share = handle.state::<App>().share.clone();
     if let Some(share) = share {
         share.stop().await;
+        keep_stopping(&handle, share);
     }
     refresh_tray(&handle);
     share_json(&handle.state::<App>())
@@ -676,11 +694,11 @@ async fn account_reset(
 }
 
 #[tauri::command]
-async fn account_log_out(handle: AppHandle) -> serde_json::Value {
+async fn account_log_out(handle: AppHandle, anyway: bool) -> Result<serde_json::Value, String> {
     if let Ok(a) = the_account(&handle) {
-        a.log_out().await;
+        a.log_out(anyway).await.map_err(|p| p.text)?;
     }
-    account_json(&handle.state::<App>())
+    Ok(account_json(&handle.state::<App>()))
 }
 
 #[tauri::command]
@@ -1136,6 +1154,11 @@ fn tray_menu(handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 menu.append(&item("share_open", "Open Link in Browser")?)?;
                 menu.append(&item("share_stop", "Stop Sharing")?)?;
             }
+            View::Stopping { url } => {
+                menu.append(&note("Stopping: the page may still be online")?)?;
+                menu.append(&note(url.trim_start_matches("https://"))?)?;
+                menu.append(&item("share_stop", "Try Again Now")?)?;
+            }
         }
         if let Some(err) = share.last_error() {
             menu.append(&note(&err)?)?;
@@ -1183,10 +1206,12 @@ fn on_tray_menu(handle: &AppHandle, id: &str) {
                 let (h, start) = (handle.clone(), id == "share_start");
                 tauri::async_runtime::spawn(async move {
                     if start {
-                        share.start().await
+                        share.start().await;
                     } else {
-                        share.stop().await
+                        share.stop().await;
+                        keep_stopping(&h, share);
                     }
+                    let _ = h.emit("share", share_json(&h.state::<App>()));
                     refresh_tray(&h);
                 });
                 std::thread::sleep(Duration::from_millis(30));
@@ -1405,6 +1430,16 @@ pub fn run() {
                             );
                         }
                     }
+                });
+            }
+            // Stop Sharing was pressed before the app closed, and the page is not gone yet
+            if let Some(share) = state.share.clone().filter(|s| s.is_stopping()) {
+                let handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    share.finish_stopping().await;
+                    let _ = handle.emit("share", share_json(&handle.state::<App>()));
+                    refresh_tray(&handle);
+                    keep_stopping(&handle, share);
                 });
             }
             // a share that was on when the app last quit: catch up with anything new
