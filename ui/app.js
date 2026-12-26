@@ -4,7 +4,8 @@
 //   tap a tile      start a pomodoro (activities with choices ask which one first: Pray -> Asar)
 //   ✓ on a habit    "already did it": logs a finished session ending now, no timer
 //   pencil          edit name, length, break, tab, choices, habit or time only
-//   + after tabs    add your own category
+//   + beside tabs   add your own category
+//   the three dots  prayer times, sharing, People, Start with Windows, updates, quit
 "use strict";
 
 const { invoke } = window.__TAURI__.core;
@@ -14,14 +15,16 @@ const { listen } = window.__TAURI__.event;
 let S = { subjects: [], categories: [], todayMinutes: {}, todayDone: [], prayer: null, autostart: { available: false } };
 const ui = {
   open: false, tab: "academic",
-  adding: false, newName: "",
+  adding: false, newName: "", addProblem: "",
   addingCat: false, catName: "", catProblem: "",
-  editing: null, edit: {},
+  editing: null, edit: {}, editProblem: "",
+  asking: null, askProblem: "",         // the "Delete X?" question: what it is about (a key of QUESTIONS)
+  menu: false,                          // the three dots at the foot are open
   choosing: null, choosingTick: false,
   flash: null, problem: "",
   sharing: false, quitting: false,
   praying: false, pray: {}, prayProblem: "",
-  startup: false, startupProblem: "",   // the start-with-Windows form (power button, top right)
+  startup: false, startupProblem: "",   // the start-with-Windows form (in the menu behind the three dots)
   nudgeTo: null,                        // the person tapped in the People list: their row shows the messages to send
   nine: null,                           // the 9router form: { address, password, problem, busy }
   people: false,                        // the People form: log in or sign up, then the list
@@ -42,25 +45,29 @@ const MAX_NAME = 24;
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const cat = (key) => S.categories.find((c) => c.key === key) || S.categories[0] || { key, label: key, color: "#888" };
+const setAll = (sel, text) => document.querySelectorAll(sel).forEach((el) => { el.textContent = text; });
 const subjectNamed = (name) => S.subjects.find((s) => s.name === name);
 const doneSet = () => new Set(S.todayDone);
 
 const ICON = {
-  play: '<svg viewBox="0 0 16 16"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></svg>',
-  pause: '<svg viewBox="0 0 16 16"><path d="M4 2h3v12H4zM9 2h3v12H9z" fill="currentColor"/></svg>',
-  stop: '<svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg>',
-  skip: '<svg viewBox="0 0 16 16"><path d="M3 2.5v11l7-5.5zM11 2.5h2.5v11H11z" fill="currentColor"/></svg>',
-  check: '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  pencil: '<svg viewBox="0 0 16 16"><path d="M2.5 13.5l.6-3 7.6-7.6 2.4 2.4-7.6 7.6zM9.6 4l2.4 2.4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/></svg>',
+  play: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></svg>',
+  pause: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h3v12H4zM9 2h3v12H9z" fill="currentColor"/></svg>',
+  stop: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg>',
+  skip: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5v11l7-5.5zM11 2.5h2.5v11H11z" fill="currentColor"/></svg>',
+  check: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  pencil: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5l.6-3 7.6-7.6 2.4 2.4-7.6 7.6zM9.6 4l2.4 2.4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/></svg>',
   cup: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6h8v3.5A3.5 3.5 0 0 1 7.5 13h-1A3.5 3.5 0 0 1 3 9.5zM11 7h1a1.8 1.8 0 0 1 0 3.6h-1M5.5 2v2M8.5 2v2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   plus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   share: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V2.5M5 5l3-3 3 3M3.5 8.5V13h9V8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   chart: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13V8.5M8 13V3M13 13V6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   bell: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8a4 4 0 0 0-4 4v2.6L2.8 11h10.4L12 8.4V5.8a4 4 0 0 0-4-4zM6.5 12.5a1.5 1.5 0 0 0 3 0" fill="currentColor"/></svg>',
-  close: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  close: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   spark: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.4 3.2l1.3 3.5 3.5 1.3-3.5 1.3-1.3 3.5-1.3-3.5L1.6 8l3.5-1.3zM12.2 1.4l.7 1.7 1.7.7-1.7.7-.7 1.7-.7-1.7-1.7-.7 1.7-.7zM12.4 10.6l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z" fill="currentColor"/></svg>',
   gauge: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 12.2a6 6 0 1 1 10.8 0M8 9.6l2.6-3.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="8" cy="9.8" r="1.3" fill="currentColor"/></svg>',
   warn: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2L14.6 13.6H1.4zM8 6.6v3.2M8 11.6v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  more: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h0M8 8h0M13 8h0" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>',
+  grip: '<svg viewBox="0 0 5 11" aria-hidden="true"><path d="M1 1.5h0M4 1.5h0M1 5.5h0M4 5.5h0M1 9.5h0M4 9.5h0" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  update: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M4.8 7.5L8 10.7l3.2-3.2M3 13.5h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   power: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8v5.4M4.7 4A5.2 5.2 0 1 0 11.3 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
 };
 
@@ -78,7 +85,7 @@ const CAT_ICON = {
   music: '<path d="M6 12.4a1.8 1.8 0 1 1-1.1-1.6V3.6l7.1-1.6v8.4a1.8 1.8 0 1 1-1.1-1.6V5L6 6.1z" fill="currentColor"/>',
 };
 const MOON = `<svg viewBox="0 0 16 16" aria-hidden="true">${CAT_ICON.moon}</svg>`;
-const GOLD = "#e0a526";
+const GOLD = "var(--gold)", PAUSED = "var(--grey)";
 const catIcon = (key) => `<svg viewBox="0 0 16 16" aria-hidden="true">${CAT_ICON[cat(key).icon] || CAT_ICON.star}</svg>`;
 // Each activity has its own colour, the same one StudyNotch gives it on the Mac: the name is hashed
 // to a hue (so it is stable, and "SQL" is the same colour on both), at full, light saturation.
@@ -87,13 +94,6 @@ function accent(name) {
   for (const ch of String(name)) sum = (sum * 31 + ch.codePointAt(0)) & 0xffff;
   return `hsl(${sum % 360} 100% 70%)`;
 }
-// How far the running pomodoro or break is, 0 to 100
-function progress() {
-  if (run) return Math.max(0, Math.min(100, 100 * (1 - run.remaining / (run.planned * 60))));
-  if (rest) return Math.max(0, Math.min(100, 100 * (1 - rest.remaining / rest.total)));
-  return 0;
-}
-
 // ---------- helpers ----------
 function clock(sec) {
   const s = Math.max(0, Math.ceil(sec));
@@ -202,12 +202,7 @@ setInterval(() => {
     return;
   }
   if (!rem || rem.phase !== "soon") return;
-  const text = clock(rem.left);
-  if (!run && !rest) { const pc = document.querySelector("#pill .clock"); if (pc) pc.textContent = text; }
-  const mid = document.querySelector("#pill .prayclock");
-  if (mid) mid.textContent = text;
-  const el = document.querySelector("[data-prayclock]");
-  if (el) el.textContent = text;
+  setAll("[data-prayclock]", clock(rem.left));
 }, 1000);
 
 // ---------- the timer ----------
@@ -281,7 +276,7 @@ setInterval(() => {
 }, 250);
 
 // ---------- edits ----------
-function typing() { return ui.picking || writingNudge() || ui.adding || ui.addingCat || ui.editing !== null || ui.sharing || ui.quitting || ui.praying || ui.startup || ui.people || writingNine(); }
+function typing() { return ui.picking || !!ui.asking || writingNudge() || ui.adding || ui.addingCat || ui.editing !== null || ui.sharing || ui.quitting || ui.praying || ui.startup || ui.people || writingNine(); }
 // The 9router form keeps the panel open, except an offer that nobody has touched yet
 function writingNine() { const e = ui.nine; return !!e && (!e.offer || e.busy || !!e.password || ["aiAddr", "aiPass"].includes(document.activeElement && document.activeElement.id)); }
 
@@ -292,16 +287,17 @@ async function saveSubjects(list) {
 
 async function addSubject() {
   const name = ui.newName.trim().slice(0, MAX_NAME);
+  ui.addProblem = !name ? "Type a name first" : S.subjects.some((s) => s.name.toLowerCase() === name.toLowerCase()) ? name + " is already an activity" : "";
+  if (ui.addProblem) { render(); return; }
   ui.adding = false;
   ui.newName = "";
-  if (name && !S.subjects.some((s) => s.name.toLowerCase() === name.toLowerCase())) {
-    // options / needsAll / isHabit left out: Rust fills the defaults (Pray -> the five prayers)
-    await saveSubjects([...S.subjects, { name, minutes: 25, breakMinutes: 5, category: ui.tab }]);
-  } else render();
+  // options / needsAll / isHabit left out: Rust fills the defaults (Pray -> the five prayers)
+  await saveSubjects([...S.subjects, { name, minutes: 25, breakMinutes: 5, category: ui.tab }]);
 }
 
 function beginEdit(s) {
   ui.adding = false;
+  ui.editProblem = "";
   ui.editing = s.name;
   ui.edit = { name: s.name, minutes: s.minutes, breakMinutes: s.breakMinutes, category: s.category, options: (s.options || []).join(", "), isHabit: s.isHabit };
   render();
@@ -314,7 +310,9 @@ async function saveEdit() {
   const s = list.find((x) => x.name === original);
   if (!s) return cancelEdit();
   const name = e.name.trim().slice(0, MAX_NAME);
-  if (name && !list.some((x) => x !== s && x.name.toLowerCase() === name.toLowerCase())) s.name = name;
+  ui.editProblem = !name ? "Type a name first" : list.some((x) => x !== s && x.name.toLowerCase() === name.toLowerCase()) ? name + " is already an activity" : "";
+  if (ui.editProblem) { render(); return; }
+  s.name = name;
   s.minutes = Math.max(1, Math.min(180, Math.round(e.minutes)));
   s.breakMinutes = Math.max(0, Math.min(60, Math.round(e.breakMinutes)));
   s.category = e.category;
@@ -327,10 +325,10 @@ async function saveEdit() {
   await saveSubjects(list);
 }
 
-function cancelEdit() { ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.startup = false; ui.people = false; ui.nine = null; ui.nudgeTo = null; ui.nudgeText = ""; ui.picking = false; ui.acct.password = ""; ui.acct.sure = false; ui.acct.newName = null; ui.catProblem = ""; ui.prayProblem = ""; ui.startupProblem = ""; render(); }
+function cancelEdit() { ui.menu = false; ui.asking = null; ui.askProblem = ui.addProblem = ui.editProblem = ""; ui.newName = ""; ui.editing = null; ui.adding = false; ui.addingCat = false; ui.sharing = false; ui.quitting = false; ui.praying = false; ui.startup = false; ui.people = false; ui.nine = null; ui.nudgeTo = null; ui.nudgeText = ""; ui.picking = false; ui.acct.password = ""; ui.acct.sure = false; ui.acct.newName = null; ui.catProblem = ""; ui.prayProblem = ""; ui.startupProblem = ""; render(); }
 
 async function removeSubject(name) {
-  ui.editing = null;
+  ui.editing = ui.asking = null;
   await saveSubjects(S.subjects.filter((s) => s.name !== name));
 }
 
@@ -352,111 +350,93 @@ async function removeCategory(key) {
   try {
     S = await invoke("remove_category", { key });
     ui.tab = "academic";
+    ui.asking = null;
   } catch (e) {
-    ui.problem = String(e);
+    ui.askProblem = String(e);
   }
   render();
 }
 
 // ---------- drawing ----------
-// "calm" | "soon" | "final", plus last10 for the faster heartbeat and paused to rest the motion
-function urgencyClass() {
-  const t0 = run || rest;
-  return urgency() + (run && !run.paused && run.remaining <= 10 ? " last10" : "") + (t0 && t0.paused ? " paused" : "");
+// The row says the same in the closed pill and at the top of the open panel: the activity in one oval on
+// the left; the clock in another on the right, and a prayer that is near beside it. White while calm,
+// orange near the end, red in the last minute, blue on a break; paused is a cool grey with a pause sign.
+const oval = (inner, tint, cls = "", title = "") => `<span class="oval ${cls}" style="--t:${tint}"${title ? ` title="${esc(title)}"` : ""}>${inner}</span>`;
+const ic = (svg) => `<span class="ic">${svg}</span>`;
+const named = (text) => `<span class="name">${esc(text)}</span>`;
+function activityOval() {
+  const t = run || rest;
+  if (rest && !run) return oval(ic(ICON.cup) + named("Break"), t.paused ? PAUSED : "var(--blue)", "", "Break after " + rest.name);
+  const label = run.detail ? `${run.name} · ${run.detail}` : run.name;
+  return oval(ic(catIcon(run.category)) + named(label), t.paused ? PAUSED : accent(run.name), "", `${label}, ${run.planned} min`);
 }
+function clockTint() {
+  const t = run || rest;
+  return t.paused ? PAUSED : !run ? "var(--blue)" : { calm: "#fff", soon: "var(--orange)", final: "var(--red)" }[urgency()];
+}
+function clockOval() {
+  const t = run || rest;
+  return oval(`${t.paused ? ic(ICON.pause) : ""}<span class="clock" data-clock>${clock(t.remaining)}</span>`, clockTint(), "keep ink", t.paused ? "Paused" : "Time left");
+}
+const prayerTime = (rem) => rem.phase === "soon" ? `<span class="clock" data-prayclock>${clock(rem.left)}</span>` : "Now";
 
-// The pill, like the Mac notch: the activity sits in a soft oval on the left (its category's picture
-// and its name), the clock in an oval on the right. Calm white, orange near the end, red and beating
-// in the last minute; orange while paused; blue on a break. A finished session says so the same way.
-let lastPillKind = "";
+let lastPill = "";
 // The grip at the pill's left end: hold it to move the pill without opening the panel
-const PILL_GRIP = `<span class="pgrip" data-drag title="Drag to move · double-click to put it back at the top centre">⠿</span>`;
-function renderPill() {
-  const pill = $("#pill");
-  const oval = (cls, inner, tint) => `<span class="oval ${cls}"${tint ? ` style="--t:${tint}"` : ""}>${inner}</span>`;
-  let kind, html;
-  pill.style.setProperty("--p", progress());
-  if (nudge && Date.now() > nudge.until) nudge = null;
-  // a prayer is near while something else runs: its countdown gets an oval of its own, in the middle
-  const rem = reminder();
-  const mark = rem ? oval("mid", `<span class="ic">${MOON}</span><span class="prayclock" title="${esc(rem.name)} ${esc(rem.label)}">${rem.phase === "soon" ? clock(rem.left) : "Now"}</span>`, GOLD) : "";
-  // the AI limit beside a running session or break (a prayer's countdown needs that room more)
-  const q = nine.onPill, quotaMark = q && !rem ? oval("mid quota", `${quotaIcon(q)}<span title="${esc(q.label)}: ${esc(q.value)} left">${esc(q.value)}</span>`, levelColor(q.left)) : "";
-  const quotaKey = q && !rem ? "|ai:" + q.label + q.value : "";
+const GRIP = `<span class="grip" data-drag title="Drag to move · double-click to put it back at the top centre">${ICON.grip}</span>`;
+function pillHTML() {
+  const t = run || rest, rem = reminder(), q = nine.onPill;
+  const sides = (left, right) => `<span class="side">${left}</span>${right ? `<span class="side end">${right}</span>` : ""}`;
+  // what is said once (a nudge, a notice) takes the activity's place; a running clock always stays
+  const right = t ? clockOval() + (rem ? oval(ic(MOON) + `<span>${esc(rem.name)}</span>` + prayerTime(rem), GOLD, "keep ink", `${rem.name} ${rem.label}`) : "") : "";
   if (nudge) {
-    // someone tapped you in the People list: their name and their words, for a few seconds, over anything else
-    kind = "nudge:" + nudge.from + nudge.at;
-    html = oval("subj", `<span class="ic">${ICON.bell}</span><span class="name">${esc(nudge.from)}</span>`, "var(--blue)") + oval("say", `<span class="name" title="${esc(nudge.text)}">${esc(nudge.text || NUDGES[nudge.kind] || NUDGES[0])}</span>`, "var(--blue)");
-  } else if (run) {
-    const c = accent(run.name);
-    kind = "run:" + run.name + "|" + (run.detail || "") + (run.paused ? "|paused" : "") + (rem ? "|pray:" + rem.phase : "") + quotaKey;
-    pill.style.setProperty("--c", c);
-    html = `<span class="sheen"></span><span class="prog"></span>`
-      + oval("subj", `<span class="ic">${catIcon(run.category)}</span><span class="name">${esc(run.detail || run.name)}</span>`, run.paused ? "var(--orange)" : esc(c))
-      + mark + quotaMark + oval("time", `<span class="clock">${clock(run.remaining)}</span>`);
-  } else if (rest) {
-    kind = "rest" + (rest.paused ? "|paused" : "") + (rem ? "|pray:" + rem.phase : "") + quotaKey;
-    pill.style.setProperty("--c", "var(--blue)");
-    html = `<span class="sheen"></span><span class="prog"></span>`
-      + oval("subj", `<span class="ic">${ICON.cup}</span><span class="name">Break</span>`, rest.paused ? "var(--orange)" : "var(--blue)")
-      + mark + quotaMark + oval("time", `<span class="clock">${clock(rest.remaining)}</span>`);
-  } else if (ui.flash) {
-    kind = "flash:" + ui.flash;
-    const f = ui.flash;
-    if (f.startsWith("✓ ")) {
-      html = oval("subj", `<span class="ic">${ICON.check}</span><span class="name">${esc(f.slice(2))}</span>`, "var(--green)") + oval("say", "Done", "var(--green)");
-    } else if (f.startsWith("Break over")) {
-      html = oval("subj", `<span class="ic">${ICON.bell}</span><span class="name">Break over</span>`, "var(--blue)") + oval("say", "Pick one", "var(--blue)");
-    } else {
-      html = oval("subj solo", `<span class="name">${esc(f)}</span>`, "var(--green)");
-    }
-  } else if (rem) {
-    // the prayer's name in a golden oval, and the time left to it (or "Now")
-    kind = "pray:" + rem.key + ":" + rem.phase;
-    html = oval("subj", `<span class="ic">${MOON}</span><span class="name">${esc(rem.name)}</span>`, GOLD)
-      + (rem.phase === "soon" ? oval("time", `<span class="clock">${clock(rem.left)}</span>`, GOLD) : oval("say", "Now", GOLD));
-  } else if (q) {
-    // nothing else going on: the AI limit closest to running out (or the account the owner picked)
-    kind = "quota:" + q.label + q.value + (update || "");
-    html = oval("subj", `${quotaIcon(q)}<span class="name" title="${esc(q.label)}">${esc(q.label)}</span>`, AI_TINT)
-      + (update ? `<span class="updot" title="v${esc(update)} is out">↑</span>` : "")
-      + oval("say", `<span title="${esc(q.value)} left">${esc(q.value)}</span>`, levelColor(q.left));
-  } else {
-    kind = "idle";
-    html = `<span class="dot idle"></span><span>KaizeNotch</span>${update ? `<span class="updot" title="v${esc(update)} is out">↑</span>` : ""}` + oval("say quiet", `${timeLabel(todayTotal())} today`);
+    const text = nudge.text || NUDGES[nudge.kind] || NUDGES[0];
+    return sides(oval(ic(ICON.bell) + named(`${nudge.from}: ${text}`), "var(--blue)", "", `${nudge.from}: ${text}`), right);
   }
-  const cls = urgencyClass() + (kind === "idle" ? " idle" : " busy") + (rest && !run ? " rest" : "") + (kind.startsWith("pray:") ? " pray" : "") + (kind.startsWith("quota:") ? " quiet" : "");
-  if (pill.className !== cls) pill.className = cls;
-  // rebuild only when what it shows changed, so its motion is never restarted by an ordinary redraw
-  const key = kind + "|" + (kind === "idle" ? timeLabel(todayTotal()) + (update || "") : "");
-  if (key !== lastPillKind) {
-    pill.innerHTML = PILL_GRIP + html;
-    if (lastPillKind) pill.classList.add("swap");      // the ovals pop in when the pill changes what it says
-    setTimeout(() => pill.classList.remove("swap"), 600);
-    lastPillKind = key;
-  } else {
-    const pc = pill.querySelector(".clock"), t0 = run || rest;
-    if (pc && t0) pc.textContent = clock(t0.remaining);
-    else if (pc && rem) pc.textContent = clock(rem.left);
+  if (ui.flash) {
+    const f = ui.flash, tick = f.startsWith("✓ "), over = f.startsWith("Break over");
+    if (tick) return sides(oval(ic(ICON.check) + named(f.slice(2)), "var(--green)", "", f), right || oval("Done", "var(--green)", "keep ink"));
+    if (over) return sides(oval(ic(ICON.bell) + named("Break over"), "var(--blue)"), right || oval("Pick one", "var(--blue)", "keep ink"));
+    return sides(oval(named(f), "#fff", "", f), right);
   }
+  if (t) return sides(activityOval() + (q ? oval(quotaIcon(q) + `<span>${esc(q.value)}</span>`, levelColor(q.left), "keep ink", `${q.label}: ${q.value} left`) : ""), right);
+  if (rem) return sides(oval(ic(MOON) + named(rem.name), GOLD, "", `${rem.name} ${rem.label}`), oval(prayerTime(rem), GOLD, "keep ink"));
+  const up = update ? `<span class="updot" role="img" aria-label="Update" title="v${esc(update)} is out">↑</span>` : "";
+  // nothing else going on: the AI limit closest to running out (or the account the owner picked)
+  if (q) return sides(oval(quotaIcon(q) + named(q.label), AI_TINT, "", q.label) + up, oval(esc(q.value), levelColor(q.left), "keep ink", `${q.value} left`));
+  return sides(`<span class="idlename">KaizeNotch</span>${up}`, `<span class="idletotal">${timeLabel(todayTotal())} today</span>`);
+}
+function renderPill() {
+  if (nudge && Date.now() > nudge.until) nudge = null;
+  const html = pillHTML(), key = html.replace(/>\d+:\d\d</g, "><");
+  // rebuilt only when what it shows changed; otherwise only the digits
+  if (key !== lastPill) { $("#pill").innerHTML = GRIP + html; lastPill = key; } else moveClocks();
   syncGlow();
   syncPillWidth();
 }
+function moveClocks() {
+  const t = run || rest, rem = reminder();
+  if (t) setAll("[data-clock]", clock(t.remaining));
+  if (rem) setAll("[data-prayclock]", clock(rem.left));
+}
 
-// While something is running (or was just finished) the pill is wider, to hold the two ovals.
+// The pill is as wide as what it says, up to the panel's width (a longer name ends in "…").
 // Growing: the window gets room first, then the shape widens. Shrinking: the other way round.
-let pillWide = false, wideToken = 0;
+const PILL_MIN = 120;
+let pillW = 0, widthToken = 0;
+const pillSize = () => ({ expanded: false, width: pillW, glow: glowRoom });
 function syncPillWidth() {
-  const want = !!(run || rest || ui.flash || nudge || reminder());
-  if (want === pillWide) return;
-  pillWide = want;
-  const notch = $("#notch"), mine = ++wideToken;
-  if (ui.open || closing) { notch.classList.toggle("wide", want); return; }   // closePanel gives the window its size afterwards
-  if (want) {
-    invoke("set_expanded", { expanded: false, wide: true, glow: glowRoom }).catch(() => {}).then(() => { if (mine === wideToken) notch.classList.add("wide"); });
-  } else {
-    notch.classList.remove("wide");
-    setTimeout(() => { if (mine === wideToken && !ui.open && !closing) invoke("set_expanded", { expanded: false, wide: false, glow: glowRoom }); }, 700);
+  const pill = $("#pill");
+  pill.classList.add("measure");
+  const want = Math.max(PILL_MIN, Math.min(PANEL_W, pill.offsetWidth + 1));
+  pill.classList.remove("measure");
+  if (want === pillW) return;
+  const growing = want > pillW, mine = ++widthToken, shape = () => $("#notch").style.setProperty("--pw", want + "px");
+  pillW = want;
+  if (ui.open || closing) { shape(); return; }   // closePanel gives the window its size afterwards
+  if (growing) invoke("set_expanded", pillSize()).catch(() => {}).then(() => { if (mine === widthToken) shape(); });
+  else {
+    shape();
+    setTimeout(() => { if (mine === widthToken && !ui.open && !closing) invoke("set_expanded", pillSize()).catch(() => {}); }, 650);
   }
 }
 
@@ -470,7 +450,7 @@ const levelColor = (left) => left >= 50 ? "var(--green)" : left >= 20 ? "var(--o
 const aiColor = (provider) => ({ claude: "#cc8cf2", codex: "#73d9cc" }[provider] || AI_TINT);
 // Two pictures in one place: the gauge, and the sparkles that breathe while an AI request runs. CSS
 // shows one of them, so a request starting does not rebuild the pill.
-const quotaIcon = (q) => `<span class="ic"><i class="still${q.left < 20 ? " low" : ""}">${q.left < 20 ? ICON.warn : ICON.gauge}</i><i class="spark">${ICON.spark}</i></span>`;
+const quotaIcon = (q) => `<span class="ic"><span class="still">${q.left < 20 ? ICON.warn : ICON.gauge}</span><span class="spark">${ICON.spark}</span></span>`;
 
 // The glow around the shape while an AI request runs through 9router, in the provider's colour. It
 // gives way when the pill has something to say about the session: paused, or the clock running out.
@@ -492,7 +472,7 @@ function syncGlow() {
   notch.classList.toggle("aiwork", on);
   // the window gets room below the pill before the glow comes in, and gives it back after it has gone
   clearTimeout(roomTimer);
-  const room = () => { if (glowRoom === on) return; glowRoom = on; if (!ui.open && !closing) invoke("set_expanded", { expanded: false, wide: pillWide, glow: on }).catch(() => {}); };
+  const room = () => { if (glowRoom === on) return; glowRoom = on; if (!ui.open && !closing) invoke("set_expanded", pillSize()).catch(() => {}); };
   if (on) room(); else roomTimer = setTimeout(room, GLOW_FADE);
 }
 // "in 2h 10m", "in 45m", "in 3d 4h"; nothing when unknown or already past
@@ -508,35 +488,40 @@ function agoText(at) {
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ago`;
 }
 function aiTabHTML() {
-  let i = 0;
   const tiles = nine.quotas.map((q) => q.windows.length ? q.windows.map((w) => {
-    const c = w.unlimited || w.money != null ? "var(--green)" : levelColor(w.left), reset = resetText(w.resetAt);
-    return `<div class="tile limit" style="--c:${c};--i:${i++};--p:${w.unlimited || w.money != null ? 100 : w.left}" title="${esc(q.label)}${q.plan ? " (" + esc(q.plan) + ")" : ""}: ${esc(w.leftText)}">
-      <span class="ring"><span class="ico">${!w.unlimited && w.money == null && w.left < 20 ? ICON.warn : ICON.gauge}</span></span>
-      <span class="name">${esc(w.leftText)}</span><span class="meta">${esc(q.label)}<i></i>${esc(w.label)}</span><span class="meta">${reset ? "resets " + reset : "&nbsp;"}</span></div>`;
-  }).join("") : `<div class="tile limit off" style="--c:#8a8f9c;--i:${i++};--p:0"><span class="ring"><span class="ico">${ICON.warn}</span></span><span class="name">${esc(q.label)}</span><span class="meta" title="${esc(q.note)}">${esc(q.note)}</span></div>`).join("");
+    const full = w.unlimited || w.money != null, reset = resetText(w.resetAt);
+    return `<div class="limit" title="${esc(q.label)}${q.plan ? " (" + esc(q.plan) + ")" : ""}: ${esc(w.leftText)}">
+      <div class="split"><span class="name">${esc(q.label)}</span><span class="level" style="--t:${full ? "var(--green)" : levelColor(w.left)}">${!full && w.left < 20 ? ICON.warn : ""}${esc(w.leftText)}</span></div>
+      <div class="sub">${esc(w.label)}${reset ? " · resets " + reset : ""}</div></div>`;
+  }).join("") : `<div class="limit" title="${esc(q.note)}"><div class="split"><span class="name">${esc(q.label)}</span><span class="level" style="--t:var(--grey)">${ICON.warn}</span></div><div class="sub">${esc(q.note)}</div></div>`).join("");
   const empty = nine.problem ? "" : nine.updated ? "No AI accounts with limits in your 9router." : "Asking your 9router…";
   const accounts = nine.quotas.filter((q) => q.windows.length), pick = nine.showOnPill ? nine.pick || "lowest" : "off";
   const opt = (v, t) => `<option value="${esc(v)}" ${v === pick ? "selected" : ""}>${esc(t)}</option>`;
   const cost = [nine.costToday && `today ${nine.costToday}`, nine.costWeek && `7 days ${nine.costWeek}`].filter(Boolean).join(" · ");
-  return `<div class="people ai">
-    ${nine.problem ? `<div class="problem aiproblem"><span>${esc(nine.problem)}</span><button class="pillbtn" data-act="aiform">Connect again</button></div>` : ""}
-    ${tiles ? `<div class="grid${enterGrid ? " enter" : ""}">${tiles}</div>` : empty ? `<div class="pempty">${empty}</div>` : ""}
-    <div class="aiset"><label>On the pill <select id="aiPick">${opt("off", "Nothing")}${opt("lowest", "Lowest of all")}${accounts.map((q) => opt(q.id, q.label)).join("")}</select></label>
-      <label><input type="checkbox" id="aiGlow" ${nine.glow ? "checked" : ""}> Glow while AI works</label></div>
-    <div class="plinks">${cost ? `<span title="9router's own estimate, not a bill">Est. cost ${esc(cost)}</span>` : ""}<span style="flex:1"></span>${nine.updated ? `<span>Updated ${agoText(nine.updated)}</span>` : ""}
-      <button data-act="airefresh" ${nine.busy ? "disabled" : ""}>${nine.busy ? "Refreshing…" : "Refresh"}</button><button data-act="aiopen" title="Open 9router in the browser">Dashboard ↗</button><button data-act="aioff" title="Forget the address and the password">Disconnect</button></div>
-  </div>`;
+  return `${nine.problem ? `<div class="split problem" role="alert"><span>${esc(nine.problem)}</span><button class="btn tiny" data-act="aiform">Connect again</button></div>` : ""}
+    ${tiles ? `<div class="limits">${tiles}</div>` : empty ? `<div class="empty">${empty}</div>` : ""}
+    <div class="split"><label class="check">On the pill <select id="aiPick">${opt("off", "Nothing")}${opt("lowest", "Lowest of all")}${accounts.map((q) => opt(q.id, q.label)).join("")}</select></label>
+      <label class="check"><input type="checkbox" id="aiGlow" ${nine.glow ? "checked" : ""}> Glow while AI works</label></div>
+    <div class="links"><span title="${cost ? "9router's own estimate, not a bill" : ""}">${cost ? "Est. cost " + esc(cost) : ""}</span>
+      <button class="link" data-act="airefresh" title="${nine.updated ? "Updated " + agoText(nine.updated) : ""}" ${nine.busy ? "disabled" : ""}>${nine.busy ? "Refreshing…" : "Refresh"}</button><button class="link" data-act="aiopen" title="Open 9router in the browser">Dashboard ↗</button><button class="link" data-act="ask" data-what="nine" title="Forget the address and the password">Disconnect</button></div>`;
 }
+// The parts every form is made of: a title, rows with a name in front, a message, the buttons
+const row = (label, inner) => `<div class="row"><label class="label">${label}</label>${inner}</div>`;
+const field = (label, id, type, value, hint, max, extra = "") => `<div class="row"><label class="label" for="${id}">${label}</label><input type="${type}" id="${id}" maxlength="${max}" placeholder="${esc(hint)}" value="${esc(value)}" autocomplete="off" spellcheck="false"${extra}></div>`;
+const problemHTML = (text) => text ? `<div class="problem" role="alert">${esc(text)}</div>` : "";
+const btn = (act, text, cls = "", extra = "") => `<button class="btn ${cls}" data-act="${act}"${extra}>${text}</button>`;
+const FILL = '<span class="fill"></span>';
+
 function nineFormHTML() {
   const e = ui.nine, busy = e.busy ? " disabled" : "";
-  return `<div class="form">
-    <div class="row"><span>9router</span><span style="color:var(--muted)">${e.offer ? "9router is running on this computer. " : ""}See how much of each AI account's limit is left, from a 9router you run. The pill glows while an AI request runs. Optional.</span></div>
-    <div class="row"><span>Address</span><input type="text" id="aiAddr" maxlength="200" value="${esc(e.address)}" autocomplete="off" spellcheck="false"${busy}></div>
-    <div class="row"><span>Password</span><input type="password" id="aiPass" maxlength="200" placeholder="of the 9router dashboard (empty if it has none)" value="${esc(e.password)}" autocomplete="off"${busy}></div>
-    <div class="row"><span></span><span style="color:var(--muted)">Both stay on this computer, the password in its credential store. A 9router on another computer needs https://.</span></div>
-    ${e.problem ? `<div class="problem">${esc(e.problem)}</div>` : ""}
-    <div class="actions"><button class="pillbtn" data-act="cancel">${e.offer ? "No thanks" : "Cancel"}</button><button class="pillbtn primary" data-act="aiconnect"${busy}>${e.busy ? "Connecting…" : "Connect"}</button></div>
+  return `<div class="form${e.offer ? " offer" : ""}">
+    <h2>${e.offer ? "9router is running on this computer" : "Connect your 9router"}</h2>
+    <p>See how much of each AI account's limit is left, from a 9router you run. The pill glows while an AI request runs. Optional.</p>
+    ${field("Address", "aiAddr", "text", e.address, "", 200, busy)}
+    ${field("Password", "aiPass", "password", e.password, "of the 9router dashboard (empty if it has none)", 200, busy)}
+    <p>Both stay on this computer, the password in its credential store. A 9router on another computer needs https://.</p>
+    ${problemHTML(e.problem)}
+    <div class="actions">${FILL}${btn("cancel", e.offer ? "No thanks" : "Cancel")}${btn("aiconnect", e.busy ? "Connecting…" : "Connect", "primary", busy)}</div>
   </div>`;
 }
 function openNineForm(offer) {
@@ -552,12 +537,12 @@ async function connectNine() {
   render();
   try {
     nine = await invoke("nine_connect", { address: e.address, password: e.password });
-    if (ui.nine === e) { ui.nine = null; ui.tab = AI_TAB; enterGrid = true; }
+    if (ui.nine === e) { ui.nine = null; ui.tab = AI_TAB; }
   } catch (err) { e.problem = String(err); }
   e.busy = false; e.password = e.problem ? e.password : "";
   render();
 }
-function showAI() { if (ui.tab !== AI_TAB) enterGrid = true; ui.tab = AI_TAB; render(); invoke("nine_refresh", { force: false }).catch(() => {}); }
+function showAI() { ui.tab = AI_TAB; render(); invoke("nine_refresh", { force: false }).catch(() => {}); }
 listen("ninerouter", (e) => {
   nine = e.payload;
   // a list being picked from, or a button being pressed, is not rebuilt under the mouse
@@ -572,104 +557,105 @@ listen("ninerouter-open", () => {
   showAI();
 });
 
-// A prayer is near (or it is time): its own row, under whatever is running
-function prayerStatusHTML() {
-  const rem = reminder();
-  if (!rem) return "";
-  const soon = rem.phase === "soon";
-  const acts = rem.hit
-    ? `<button class="round" data-act="praystart" title="Start ${esc(rem.hit.s.name)} · ${esc(rem.hit.option)}">${ICON.play}</button>
-      <button class="round" data-act="praytick" title="Already prayed">${ICON.check}</button>` : "";
-  return `<div class="status pray" style="--c:${GOLD};--p:${soon ? Math.max(0, 100 * (1 - rem.left / rem.total)) : 100}">
-      <span class="ring big"><span class="ico">${MOON}</span></span>
-      <div class="label">${esc(rem.name)} <small>· ${esc(rem.label)}</small><br><small>${soon ? "Prayer time is near" : "It is time to pray"}</small></div>
-      <div class="clock" data-prayclock>${soon ? clock(rem.left) : "Now"}</div>
-      ${acts}<button class="round" data-act="praydismiss" title="Hide this reminder">${ICON.close}</button>
-    </div>`;
-}
-
+// The top of the open panel: what is running, with its buttons; a prayer that is near on a row of its own
+const iconBtn = (act, svg, title) => `<button class="icon" data-act="${act}" title="${esc(title)}" aria-label="${esc(title)}">${svg}</button>`;
 function statusHTML() {
-  return timerStatusHTML() + prayerStatusHTML();
+  const t = run || rest, rem = reminder();
+  const now = !t ? "" : `<div class="now">${activityOval()}<span class="fill sub">${t.paused ? "Paused" : run ? "" : "Stand up, drink water"}</span>${clockOval()}
+    ${iconBtn("pause", t.paused ? ICON.play : ICON.pause, t.paused ? "Resume" : "Pause")}${run ? iconBtn("stop", ICON.stop, "Stop (saves the time so far)") : iconBtn("skip", ICON.skip, "Skip the break")}</div>`;
+  const pray = !rem ? "" : `<div class="now">${oval(ic(MOON) + named(rem.name) + `<span>${esc(rem.label)}</span>`, GOLD, "", rem.phase === "soon" ? "Prayer time is near" : "It is time to pray")}${oval(prayerTime(rem), GOLD, "keep ink")}${FILL}
+    ${rem.hit ? `${btn("praystart", "Start", "gold tiny", ` title="Start ${esc(rem.hit.s.name)} · ${esc(rem.hit.option)}"`)}${btn("praytick", "Already prayed", "tiny")}` : ""}${iconBtn("praydismiss", ICON.close, "Hide this reminder")}</div>`;
+  return now + pray;
 }
 
-function timerStatusHTML() {
-  if (run) {
-    const u = urgency();
-    return `<div class="status ${u}${run.remaining <= 10 && !run.paused ? " last10" : ""}" style="--c:${esc(accent(run.name))};--p:${progress()}">
-      <span class="ring big"><span class="ico">${catIcon(run.category)}</span></span>
-      <div class="label">${esc(run.name)}${run.detail ? ` <small>· ${esc(run.detail)}</small>` : ""}<br><small>${run.paused ? "Paused" : "Focus"}: ${run.planned} min</small></div>
-      <div class="clock" data-clock>${clock(run.remaining)}</div>
-      <button class="round" data-act="pause" title="${run.paused ? "Resume" : "Pause"}">${run.paused ? ICON.play : ICON.pause}</button>
-      <button class="round" data-act="stop" title="Stop (saves the time so far)">${ICON.stop}</button>
-    </div>`;
-  }
-  if (rest) {
-    return `<div class="status rest" style="--c:var(--blue);--p:${progress()}">
-      <span class="ring big"><span class="ico">${ICON.cup}</span></span>
-      <div class="label">Break after ${esc(rest.name)}<br><small>Stand up, drink water</small></div>
-      <div class="clock" data-clock>${clock(rest.remaining)}</div>
-      <button class="round" data-act="pause" title="${rest.paused ? "Resume" : "Pause"}">${rest.paused ? ICON.play : ICON.pause}</button>
-      <button class="round" data-act="skip" title="Skip the break">${ICON.skip}</button>
-    </div>`;
-  }
-  return "";
+// Tabs: a picture each, the open one with its name. The categories scroll; +, People and AI stay put.
+function tabHTML(key, label, color, icon, on, more = "", title = label, extra = "") {
+  return `<span class="tab${on ? " on" : ""}" style="--c:${esc(color)}"><button data-act="tab" data-key="${esc(key)}" title="${esc(title)}" aria-label="${esc(label)}"${on ? ' aria-current="true"' : ""}>${ic(icon)}${on ? `<span>${esc(label)}</span>` : ""}${more}</button>${extra}</span>`;
 }
-
 function tabsHTML() {
   const tabs = S.categories.map((c) => {
     const on = c.key === ui.tab;
-    const x = on && !c.builtIn ? `<span data-act="rmcat" data-key="${esc(c.key)}" title="Remove this tab">×</span>` : "";
-    return `<button class="tab ${on ? "on" : ""}" style="--c:${esc(c.color)}" data-act="tab" data-key="${esc(c.key)}"><span class="swatch">${catIcon(c.key)}</span>${esc(c.label)}${x}</button>`;
+    const x = on && !c.builtIn ? `<button class="cross" data-act="ask" data-what="tab" title="Remove this tab" aria-label="Remove this tab">${ICON.close}</button>` : "";
+    return tabHTML(c.key, c.label, c.color, catIcon(c.key), on, "", c.label, x);
   }).join("");
-  const ppl = account.signedIn ? `<button class="tab ptab ${onPeople() ? "on" : ""}" style="--c:#59a6ff" data-act="tab" data-key="${PEOPLE_TAB}" title="People: who is focusing now"><span class="swatch">${PERSON}</span>People</button>` : "";
-  const ai = nine.connected ? `<button class="tab ptab ${onAI() ? "on" : ""}" style="--c:${AI_TINT}" data-act="tab" data-key="${AI_TAB}" title="AI: how much of each account's limit is left"><span class="swatch">${ICON.gauge}</span>AI${nine.lowest != null ? ` <b style="color:${levelColor(nine.lowest)}">${Math.floor(nine.lowest)}%</b>` : ""}</button>` : "";
-  return `<div class="toprow"><span class="grip" data-drag title="Drag to move · double-click to put it back at the top centre">⠿</span><div class="tabs">${tabs}${ai}${ppl}<button class="tab add" data-act="addcat" title="Add a category">${ICON.plus}</button></div>
-    ${S.autostart && S.autostart.available ? `<button class="quit power${S.autostart.enabled ? " on" : ""}" data-act="startup" title="${esc(S.autostart.label)}: ${S.autostart.enabled ? "on" : "off"}">${ICON.power}</button>` : ""}
-    <button class="quit" data-act="askquit" title="Quit KaizeNotch">${ICON.close}</button></div>`;
+  const ppl = account.signedIn ? tabHTML(PEOPLE_TAB, "People", "#59a6ff", PERSON, onPeople(), "", "People: who is focusing now") : "";
+  const low = nine.lowest != null ? `<span class="level" style="--t:${levelColor(nine.lowest)}">${Math.floor(nine.lowest)}%</span>` : "";
+  const ai = nine.connected ? tabHTML(AI_TAB, "AI", AI_TINT, ICON.gauge, onAI(), low, "AI: how much of each account's limit is left") : "";
+  return `<nav class="top" aria-label="Tabs"><div class="tabs">${tabs}</div><span class="space" data-drag></span>${iconBtn("addcat", ICON.plus, "Add a category")}${ppl}${ai}</nav>`;
 }
 
-function tileHTML(s, index) {
-  const c = accent(s.name);          // the tile's own colour; the picture inside still says the category
-  const mins = S.todayMinutes[s.name] || 0;
-  // activities with choices fill by choices done today (all of them, or any one), the rest by minutes
-  const d0 = doneSet(), nOpt = (s.options || []).filter((o) => d0.has(s.name + "|" + o)).length;
-  const pct = s.options && s.options.length
-    ? Math.min(100, 100 * nOpt / (s.needsAll ? s.options.length : 1))
-    : Math.min(100, (mins / s.minutes) * 100);
-  const isRunning = run && run.name === s.name;
-  const done = s.isHabit && doneToday(s);
-  const tick = s.isHabit ? `<button class="${done ? "done" : ""}" data-act="tick" data-name="${esc(s.name)}" title="Already did it">${ICON.check}</button>` : "";
-  // the ring around the picture is today's progress; a finished habit shows a tick in it
-  return `<div class="tile ${isRunning ? "running" : ""}${done ? " done" : ""}" role="button" tabindex="0" style="--c:${esc(c)};--i:${index};--p:${done ? 100 : pct}" data-act="tap" data-name="${esc(s.name)}">
-    <span class="corner">${tick}<button data-act="edit" data-name="${esc(s.name)}" title="Edit">${ICON.pencil}</button></span>
-    <span class="ring"><span class="ico">${done ? ICON.check : catIcon(s.category)}</span></span>
-    <span class="name">${esc(s.name)}</span>
-    <span class="meta">${timeLabel(mins)} today<i></i>${s.minutes}m${s.options && s.options.length ? `<i></i>${s.options.length} choices` : ""}</span>
-  </div>`;
+function tileHTML(s) {
+  const mins = S.todayMinutes[s.name] || 0, d = doneSet(), choices = s.options || [];
+  const isRunning = run && run.name === s.name, done = s.isHabit && doneToday(s);
+  // activities where every choice counts say how many are done, the rest their minutes
+  const today = choices.length && s.needsAll ? `${choices.filter((o) => d.has(s.name + "|" + o)).length} of ${choices.length} today` : `${timeLabel(mins)} today`;
+  const length = s.breakMinutes > 0 ? `${s.minutes} + ${s.breakMinutes} min` : `${s.minutes} min`;
+  const state = isRunning ? `<span class="sub state">${run.paused ? ICON.pause + "Paused" : ICON.play + "Running"}</span>`
+    : done ? `<span class="sub state">${ICON.check}${today}</span>` : `<span class="sub"><span class="brief">${s.minutes}m · </span>${today}</span>`;
+  const title = `${s.name}: ${length}, ${timeLabel(mins)} today${done ? ", done" : ""}${choices.length ? ". Choices: " + choices.join(", ") : ""}`;
+  const corner = (act, cls, svg, what) => `<button class="corner ${cls}" data-act="${act}" data-name="${esc(s.name)}" title="${what}" aria-label="${what}: ${esc(s.name)}">${svg}</button>`;
+  return `<div class="tile${isRunning ? " running" : ""}${done ? " done" : ""}" style="--c:${accent(s.name)}">
+    <button class="main" data-act="tap" data-name="${esc(s.name)}" title="${esc(title)}">${named(s.name)}<span class="sub length">${length}</span>${state}</button>
+    ${s.isHabit ? corner("tick", "tick", ICON.check, "Already did it") : ""}${corner("edit", "edit", ICON.pencil, "Edit")}</div>`;
+}
+function gridHTML() {
+  const list = S.subjects.filter((s) => s.category === ui.tab);
+  return `<div class="grid">${list.map(tileHTML).join("")}<div class="tile add"><button class="main" data-act="add" title="Add an activity" aria-label="Add an activity">${ICON.plus}</button></div>
+    ${list.length ? "" : `<span class="hint">Add your first ${esc(cat(ui.tab).label)} activity</span>`}</div>`;
+}
+
+// What is not needed at a glance, behind the three dots at the foot
+function menuHTML() {
+  const item = (act, svg, what, is = "") => `<button data-act="${act}">${svg}<span class="what">${what}</span><span class="is">${esc(is)}</span></button>`;
+  const P = S.prayer && S.prayer.settings, A = S.autostart;
+  return `<div class="menu" id="more">
+    ${P ? item("pray", MOON, "Prayer times", P.enabled ? P.city : "Off") : ""}
+    ${share.available ? item("share", ICON.share, "Share", share.state === "on" ? "On" : "Off") : ""}
+    ${account.available ? item("people", PERSON, "People", account.signedIn ? account.username : "Log in") : ""}
+    ${A && A.available ? item("startup", ICON.power, esc(A.label), A.enabled ? "On" : "Off") : ""}
+    ${item("checkupdate", ICON.update, checking ? "Checking…" : "Check for updates", "v" + (S.version || "?"))}
+    ${item("askquit", ICON.close, "Quit KaizeNotch")}</div>`;
+}
+// The foot: today's total and the next prayer, or what was just said; then what is on, and the report
+function footHTML() {
+  const next = reminder() ? null : nextPrayer(), said = ui.flash ? `<span class="say fill" role="status" title="${esc(ui.flash)}">${esc(ui.flash)}</span>` : ui.problem ? `<span class="problem fill" role="alert">${esc(ui.problem)}</span>` : "";
+  const link = (act, inner, title, extra = "") => `<button class="link" data-act="${act}" title="${esc(title)}"${extra}>${inner}</button>`;
+  return `<div class="foot">${said || `<span class="total">${timeLabel(todayTotal())} today</span>${next ? link("pray", `${MOON}${esc(next.name)} ${esc(next.label)}`, "Prayer times") : ""}${FILL}`}
+    ${update ? btn("update", "Update ↗", "primary tiny", ` title="v${esc(update)} is out: open the download page. With Scoop: quit KaizeNotch, then scoop update; scoop update kaizenotch"`) : ""}
+    ${share.state === "on" ? link("share", '<span class="live"></span>Sharing', "My report is shared on the web") : ""}
+    ${link("report", ICON.chart + "Report", "Open my report")}${link("more", ICON.more, "More", ` aria-label="More" aria-expanded="${ui.menu}"`)}</div>`;
+}
+
+// Before anything is removed: what goes, what stays, and a way back
+const QUESTIONS = {
+  subject: () => [`Delete ${ui.editing}?`, "Past sessions stay in your history.", "delete", "Delete", "Keep"],
+  tab: () => [`Delete ${cat(ui.tab).label}?`, "Only a tab without activities can go. Past sessions stay in your history.", "rmcat", "Delete", "Keep"],
+  share: () => ["Stop sharing?", "The copy on the web is deleted and the link stops working.", "sharestop", "Stop sharing", "Keep"],
+  nine: () => ["Disconnect 9router?", "KaizeNotch forgets its address and password.", "aioff", "Disconnect", "Keep"],
+  voice: () => ["Delete your voice?", "It is removed from the service.", "voicedrop", "Delete", "Keep"],
+};
+function questionHTML() {
+  const [title, text, act, yes, no] = QUESTIONS[ui.asking]();
+  return `<div class="form"><h2>${esc(title)}</h2><p>${text}</p>${problemHTML(ui.askProblem)}
+    <div class="actions">${btn(act, yes, "danger")}${FILL}${btn("keep", no)}</div></div>`;
 }
 
 function shareHTML() {
-  const err = share.error ? `<div class="problem">${esc(share.error)}</div>` : "";
-  if (share.state === "working") {
-    return `<div class="form"><div class="row"><span>Sharing</span><span style="color:var(--muted)">Working…</span></div></div>`;
-  }
+  if (share.state === "working") return `<div class="form"><h2>Share</h2><p role="status">Working…</p></div>`;
   if (share.state === "on") {
-    return `<div class="form">
-      <div class="row"><span>Your link</span><input type="text" id="shareUrl" readonly value="${esc(share.url)}"></div>
-      <div class="row"><span></span><span style="color:var(--muted)">${share.updated ? "Updated " + esc(share.updated) : "First upload is on its way"} · anyone with the link can see what is switched on below</span></div>
-      <label class="row toggle"><span>Live</span><input type="checkbox" id="shareLive" ${share.live !== false ? "checked" : ""}> show what I am doing right now on the page</label>
-      <label class="row toggle"><span>Sessions</span><input type="checkbox" id="shareSessions" ${share.sessions !== false ? "checked" : ""}> show my list of sessions (with start and end times)</label>
-      ${err}
-      <div class="actions"><button class="pillbtn danger" data-act="sharestop">Stop sharing</button><span style="flex:1"></span>
-        <button class="pillbtn" data-act="cancel">Close</button><button class="pillbtn" data-act="shareopen">Open</button><button class="pillbtn primary" data-act="sharecopy">Copy link</button></div>
-    </div>`;
+    return `<div class="form"><h2>Your report is on the web</h2>
+      ${row("Your link", `<input type="text" id="shareUrl" readonly aria-label="Your link" value="${esc(share.url)}">`)}
+      <p>${share.updated ? "Updated " + esc(share.updated) : "First upload is on its way"} · anyone with the link can see what is switched on below</p>
+      <label class="check"><input type="checkbox" id="shareLive" ${share.live !== false ? "checked" : ""}> <span><b>Live:</b> show what I am doing right now on the page</span></label>
+      <label class="check"><input type="checkbox" id="shareSessions" ${share.sessions !== false ? "checked" : ""}> <span><b>Sessions:</b> show my list of sessions (with start and end times)</span></label>
+      ${problemHTML(share.error)}
+      <div class="actions">${btn("ask", "Stop sharing", "remove", ' data-what="share"')}${FILL}${btn("cancel", "Close")}${btn("shareopen", "Open")}${btn("sharecopy", "Copy link", "primary")}</div></div>`;
   }
-  return `<div class="form">
-    <div class="row"><span>Share</span><span>Put a read-only copy of your report on the web and get a link for your phone or a friend.</span></div>
-    <div class="row"><span></span><span style="color:var(--muted)">Your habits, streaks, totals and list of sessions are uploaded. You can switch the session list and the live status off afterwards. No account needed. You can stop any time.</span></div>
-    ${err}
-    <div class="actions"><button class="pillbtn" data-act="cancel">Cancel</button><button class="pillbtn primary" data-act="sharestart">Create my link</button></div>
-  </div>`;
+  return `<div class="form"><h2>Share</h2>
+    <p>Put a read-only copy of your report on the web and get a link for your phone or a friend.</p>
+    <p>Your habits, streaks, totals and list of sessions are uploaded. You can switch the session list and the live status off afterwards. No account needed. You can stop any time.</p>
+    ${problemHTML(share.error)}
+    <div class="actions">${FILL}${btn("cancel", "Cancel")}${btn("sharestart", "Create my link", "primary")}</div></div>`;
 }
 
 // Prayer times: on or off, the place, the method
@@ -679,19 +665,17 @@ function prayerFormHTML() {
     + `<option value="__custom" ${e.custom ? "selected" : ""}>Somewhere else (type the coordinates)</option>`;
   const methods = P.methods.map((m) => `<option value="${esc(m.key)}" ${m.key === e.method ? "selected" : ""}>${esc(m.label)}</option>`).join("");
   const today = P.times.filter((t) => t.day === 0).map((t) => `${esc(t.name)} <b>${esc(t.label)}</b>`).join(" · ");
-  return `<div class="form">
-    <label class="row toggle"><span>Prayer</span><input type="checkbox" id="prayOn" ${e.enabled ? "checked" : ""}> show a countdown ${P.remindMinutes} minutes before each prayer</label>
-    <div class="row"><span>Place</span><select id="prayCity">${cities}</select></div>
-    ${e.custom ? `<div class="row"><span></span><input type="text" id="prayName" maxlength="40" placeholder="Name" value="${esc(e.city)}">
-      <input type="text" id="prayLat" inputmode="decimal" placeholder="Latitude (3.139)" value="${esc(e.lat)}">
-      <input type="text" id="prayLon" inputmode="decimal" placeholder="Longitude (101.687)" value="${esc(e.lon)}"></div>` : ""}
-    <div class="row"><span>Method</span><select id="prayMethod">${methods}</select></div>
-    <label class="row toggle"><span>Asar</span><input type="checkbox" id="prayHanafi" ${e.hanafi ? "checked" : ""}> Hanafi (the later Asar)</label>
-    ${today ? `<div class="row"><span>Today</span><span class="praytimes">${today}</span></div>` : ""}
-    <div class="row"><span></span><span style="color:var(--muted)">Worked out on this computer from the place; nothing is sent. A mosque's timetable can differ by a few minutes.</span></div>
-    ${ui.prayProblem ? `<div class="problem">${esc(ui.prayProblem)}</div>` : ""}
-    <div class="actions"><button class="pillbtn" data-act="cancel">Cancel</button><button class="pillbtn primary" data-act="praysave">Save</button></div>
-  </div>`;
+  const place = (id, hint, value, extra) => `<input type="text" id="${id}" placeholder="${hint}" aria-label="${hint}" value="${esc(value)}" ${extra}>`;
+  return `<div class="form"><h2>Prayer times</h2>
+    <label class="check"><input type="checkbox" id="prayOn" ${e.enabled ? "checked" : ""}> Show a countdown ${P.remindMinutes} minutes before each prayer</label>
+    <div class="row"><label class="label" for="prayCity">Place</label><select id="prayCity">${cities}</select></div>
+    ${e.custom ? `<div class="row"><span class="label"></span>${place("prayName", "Name", e.city, 'maxlength="40"')}${place("prayLat", "Latitude", e.lat, 'inputmode="decimal"')}${place("prayLon", "Longitude", e.lon, 'inputmode="decimal"')}</div>` : ""}
+    <div class="row"><label class="label" for="prayMethod">Method</label><select id="prayMethod">${methods}</select></div>
+    <label class="check"><input type="checkbox" id="prayHanafi" ${e.hanafi ? "checked" : ""}> Hanafi (the later Asar)</label>
+    ${today ? `<div class="praytimes">${today}</div>` : ""}
+    <p>Worked out on this computer from the place; nothing is sent. A mosque's timetable can differ by a few minutes.</p>
+    ${problemHTML(ui.prayProblem)}
+    <div class="actions">${FILL}${btn("cancel", "Cancel")}${btn("praysave", "Save", "primary")}</div></div>`;
 }
 
 async function savePrayer() {
@@ -711,25 +695,22 @@ async function savePrayer() {
   render();
 }
 
-// Start with Windows: the switch (opened with the power button)
+// Start with Windows: the switch
 function startupFormHTML() {
   const A = S.autostart;
-  return `<div class="form">
-    <label class="row toggle"><span>Startup</span><input type="checkbox" id="autoOn" ${A.enabled ? "checked" : ""}> ${esc(A.label)}</label>
-    <div class="row"><span></span><span style="color:var(--muted)">KaizeNotch opens by itself, quietly, when you sign in. Nothing is sent anywhere. It is only for you: other people on this computer are not affected.</span></div>
-    ${ui.startupProblem ? `<div class="problem">${esc(ui.startupProblem)}</div>` : ""}
-    <div class="actions"><button class="pillbtn" data-act="cancel">Close</button></div>
-  </div>`;
+  return `<div class="form"><h2>Startup</h2>
+    <label class="check"><input type="checkbox" id="autoOn" ${A.enabled ? "checked" : ""}> ${esc(A.label)}</label>
+    <p>KaizeNotch opens by itself, quietly, when you sign in. Nothing is sent anywhere. It is only for you: other people on this computer are not affected.</p>
+    ${problemHTML(ui.startupProblem)}
+    <div class="actions">${FILL}${btn("cancel", "Close")}</div></div>`;
 }
 
-// The one-time question, shown until it is answered (never switched on without a Yes)
+// The one-time question, shown above the tiles until it is answered (never switched on without a Yes)
 function startupOfferHTML() {
-  return `<div class="form offer">
-    <div class="row"><span>Startup</span><span>Open KaizeNotch when ${esc(S.autostart.when)}?</span></div>
-    <div class="row"><span></span><span style="color:var(--muted)">You can change this any time with the power button at the top.</span></div>
-    ${ui.startupProblem ? `<div class="problem">${esc(ui.startupProblem)}</div>` : ""}
-    <div class="actions"><button class="pillbtn" data-act="autolater">Not now</button><button class="pillbtn primary" data-act="autoyes">Yes</button></div>
-  </div>`;
+  return `<div class="form offer"><h2>Open KaizeNotch when ${esc(S.autostart.when)}?</h2>
+    <p>You can change this any time in the menu behind the three dots.</p>
+    ${problemHTML(ui.startupProblem)}
+    <div class="actions">${FILL}${btn("autolater", "Not now")}${btn("autoyes", "Yes", "primary")}</div></div>`;
 }
 
 async function setStartup(on) {
@@ -876,17 +857,14 @@ function audienceHTML(busy) {
   const now = ui.audPick || account.audience || "private", names = allowNow();
   const seg = Object.keys(AUDIENCE).map((k) => `<button role="radio" aria-checked="${k === now}" class="${k === now ? "on" : ""}" data-act="aud" data-aud="${k}"${busy}>${AUDIENCE[k][0]}</button>`).join("");
   const picker = now !== "selected" ? "" : `<div class="pallow">
-      ${names.map((n) => `<span class="pchip">${esc(n)}<button data-act="audremove" data-name="${esc(n)}" title="Remove ${esc(n)}" aria-label="Remove ${esc(n)}"${busy}>×</button></span>`).join("")}
-      <input id="audAdd" placeholder="${names.length ? "Add a username" : "Type a username, then Enter"}" value="${esc(ui.audAdd || "")}" maxlength="20" spellcheck="false" autocomplete="off"${busy}>
-      <button class="padd" data-act="audadd"${busy}>Add</button>
-    </div>`;
+      ${names.map((n) => `<span class="pchip">${esc(n)}<button data-act="audremove" data-name="${esc(n)}" title="Remove ${esc(n)}" aria-label="Remove ${esc(n)}"${busy}>${ICON.close}</button></span>`).join("")}
+      <input id="audAdd" type="text" aria-label="Add a username" placeholder="${names.length ? "Add a username" : "Type a username, then Enter"}" value="${esc(ui.audAdd || "")}" maxlength="20" spellcheck="false" autocomplete="off"${busy}>${btn("audadd", "Add", "tiny", busy)}</div>`;
   const count = now === "selected" ? (names.length ? ` ${names.length} selected.` : " Nobody is selected yet, so nobody sees you.") : "";
-  return `<div class="paud">
-    <div class="paudtop"><b>Who sees me</b><div class="seg" role="radiogroup" aria-label="Who sees me">${seg}</div></div>
-    <span class="pdesc">${AUDIENCE[now][1]}${count}</span>${picker}
-    ${now !== "private" ? `<label class="pdetail" title="Off: only the category is shown"><input type="checkbox" id="showDetail" ${account.detail ? "checked" : ""}${busy}> Also show the activity's name, like <b>Personal · Eat</b></label>
-    <label class="pdetail" title="Off: you only get the fixed messages and sounds"><input type="checkbox" id="allowCustom" ${account.custom ? "checked" : ""}${busy}> Let people send me their own messages and voices</label>` : ""}
-  </div>`;
+  return `<div class="card">
+    <div class="split"><b>Who sees me</b><div class="seg" role="radiogroup" aria-label="Who sees me">${seg}</div></div>
+    <p>${AUDIENCE[now][1]}${count}</p>${picker}
+    ${now !== "private" ? `<label class="check" title="Off: only the category is shown"><input type="checkbox" id="showDetail" ${account.detail ? "checked" : ""}${busy}> <span>Also show the activity's name, like <b>Personal · Eat</b></span></label>
+    <label class="check" title="Off: you only get the fixed messages and sounds"><input type="checkbox" id="allowCustom" ${account.custom ? "checked" : ""}${busy}> Let people send me their own messages and voices</label>` : ""}</div>`;
 }
 async function setAudience(audience, allow) {
   await acct(async () => {
@@ -928,25 +906,24 @@ async function removeAllowed(name) {
 
 // The sounds a nudge to this person can arrive with: the fixed ones, and one's own if they allow it
 function soundsHTML(p) {
-  const own = useVoice(p), chip = (on, attrs, t) => `<button role="radio" aria-checked="${on}" class="${on ? "on" : ""}" ${attrs}>${t}</button>`;
-  return `<div class="psound" role="radiogroup" aria-label="The sound it arrives with"><span title="The sound it arrives with">${NOTE}Sound</span>${NUDGE_SOUNDS.map((t, i) => chip(!own && i === nudgeSound(), `data-act="nudgesound" data-sound="${i}" title="Play ${t} and send nudges with it"`, t)).join("")}${
-    p.custom ? (account.voice ? chip(own, 'data-act="voiceuse" title="Play it and send nudges with it"', "My voice") + `<button data-act="voicepick" title="Pick another sound file">Replace…</button><button data-act="voicedrop" title="Remove my voice" aria-label="Remove my voice">×</button>`
-      : `<button data-act="voicepick" title="Pick a sound file (MP3, WAV, M4A...). The first 5 seconds are used.">Upload voice…</button>`) : ""}</div>`;
+  const own = useVoice(p), chip = (on, act, extra, t) => `<button role="radio" aria-checked="${on}" class="btn tiny${on ? " on" : ""}" data-act="${act}" ${extra}>${t}</button>`;
+  const sounds = NUDGE_SOUNDS.map((t, i) => chip(!own && i === nudgeSound(), "nudgesound", `data-sound="${i}" title="Play ${t} and send nudges with it"`, t)).join("");
+  const mine = !p.custom ? "" : !account.voice ? btn("voicepick", "Upload voice…", "tiny", ' title="Pick a sound file (MP3, WAV, M4A...). The first 5 seconds are used."')
+    : chip(own, "voiceuse", 'title="Play it and send nudges with it"', "My voice") + btn("voicepick", "Replace…", "tiny", ' title="Pick another sound file"') + btn("ask", "Delete voice", "tiny remove", ' data-what="voice"');
+  return `<div class="line" role="radiogroup" aria-label="The sound it arrives with"><span class="label" title="The sound it arrives with">${NOTE}Sound</span>${sounds}${mine}</div>`;
 }
 function gotHTML() {
   const g = ui.got;
-  return g ? `<div class="pgot">${ICON.bell}<span><b>${esc(g.from)}</b> ${esc(g.text)}</span>${g.wav ? `<button data-act="gotplay">Play</button>` : ""}<button data-act="gotclose" title="Close" aria-label="Close">×</button></div>` : "";
+  return g ? `<div class="got">${ic(ICON.bell)}<span class="words"><b>${esc(g.from)}</b> ${esc(g.text)}</span>${g.wav ? btn("gotplay", "Play", "tiny") : ""}${iconBtn("gotclose", ICON.close, "Close")}</div>` : "";
 }
 
 // What the People tab shows in place of the activities
 function peopleTabHTML() {
   const busy = ui.acct.busy ? " disabled" : "";
-  return `<div class="people${enterGrid ? " enter" : ""}">
+  return `<div id="peopleBox">${peopleRowsHTML()}</div>
+    ${problemHTML(ui.acct.problem)}
     ${audienceHTML(busy)}
-    ${ui.acct.problem ? `<div class="problem">${esc(ui.acct.problem)}</div>` : ""}
-    <div id="peopleBox">${peopleRowsHTML()}</div>
-    <div class="plinks"><span>Logged in as <b>${esc(account.username)}</b></span><span style="flex:1"></span><button data-act="peopleweb" title="Open the People page in the browser">Web page ↗</button><button data-act="people" title="Log out or delete the account">Account</button></div>
-  </div>`;
+    <div class="links"><span>Logged in as <b>${esc(account.username)}</b></span><button class="link" data-act="peopleweb" title="Open the People page in the browser">Web page ↗</button><button class="link" data-act="people" title="Log out or delete the account">Account</button></div>`;
 }
 const PERSON = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="5" r="2.4" fill="currentColor"/><path d="M1.5 13c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4z" fill="currentColor"/><circle cx="11.6" cy="5.6" r="1.8" fill="currentColor" opacity=".6"/><path d="M11.4 8.6c1.9 0 3.3 1.2 3.3 3.2h-2.6c-.1-1.2-.6-2.3-1.5-3.1.3-.1.5-.1.8-.1z" fill="currentColor" opacity=".6"/></svg>';
 
@@ -962,8 +939,8 @@ function personNow(p) {
   return { state: "idle" };
 }
 function peopleRowsHTML() {
-  if (!people) return `<div class="pempty">${peopleProblem ? esc(peopleProblem) : "Loading…"}</div>`;
-  if (!people.length) return `<div class="pempty">Nobody is shown to you yet.</div>`;
+  if (!people) return `<div class="empty">${peopleProblem ? esc(peopleProblem) : "Loading…"}</div>`;
+  if (!people.length) return `<div class="empty">Nobody is shown to you yet.</div>`;
   const rank = { running: 0, break: 1, paused: 2, idle: 3 };
   const rows = people.map((p) => ({ p, st: personNow(p) }))
     .sort((a, b) => rank[a.st.state] - rank[b.st.state] || String(a.p.username).localeCompare(String(b.p.username)));
@@ -971,7 +948,6 @@ function peopleRowsHTML() {
   const head = `<div class="phead"><b>${focusing}</b> focusing now · ${rows.length} shown</div>`;
   return head + `<div class="plist">` + rows.map(({ p, st }) => {
     const c = st.state !== "idle" && /^#[0-9a-fA-F]{6}$/.test(p.color || "") ? p.color : "";
-    const total = (p.planned || 0) * 60, done = st.state !== "idle" && total > 0 ? Math.min(100, Math.max(0, (1 - st.left / total) * 100)) : 0;
     // "Personal · Eat": the activity's name is there only if its owner chose to show it
     const doing = (p.category ? " · " + esc(p.category) : "") + (typeof p.activity === "string" && p.activity ? " · " + esc(p.activity.slice(0, 40)) : "");
     const what = st.state === "running" ? "Focusing" + doing : st.state === "break" ? "On a break"
@@ -979,10 +955,11 @@ function peopleRowsHTML() {
     const me = account.username && String(p.username).toLowerCase() === account.username.toLowerCase();
     const pick = !me && ui.nudgeTo === p.username;
     const can = !me && /^[A-Za-z0-9_]{3,20}$/.test(p.username);
-    return `<div class="prow ${st.state}${can ? " can" : ""}${pick ? " picked" : ""}"${c ? ` style="--c:${c}"` : ""}${can ? ` role="button" tabindex="0" data-act="nudgepick" data-name="${esc(p.username)}" title="Send ${esc(p.username)} a nudge"` : ""}><span class="pring" style="--p:${done.toFixed(1)}"><i>${esc(String(p.username || "?").slice(0, 1).toUpperCase())}</i></span>
-      <span class="pname">${esc(p.username)}${me ? ' <em>you</em>' : ""}</span><span class="pwhat">${what}</span>${st.state !== "idle" ? `<span class="pleft">${clock(st.left)}</span>` : ""}</div>${pick ? `<div class="pnudge">${NUDGES.map((t, i) => `<button data-act="nudge" data-name="${esc(p.username)}" data-kind="${i}">${esc(t)}</button>`).join("")}
-        ${p.custom ? `<div class="pwrite"><input id="nudgeText" type="text" maxlength="${NUDGE_TEXT_MAX}" placeholder="Or type your own message" value="${esc(ui.nudgeText || "")}" spellcheck="false" autocomplete="off"><button data-act="nudgetext" data-name="${esc(p.username)}">Send</button></div>` : ""}
-        ${soundsHTML(p)}${p.custom ? "" : `<span class="phint">${esc(p.username)} takes only these messages and sounds.</span>`}</div>` : ""}`;
+    const inner = `<span class="face"${c ? ` style="--c:${c}"` : ""}>${esc(String(p.username || "?").slice(0, 1).toUpperCase())}</span><span class="who">${esc(p.username)}</span><span class="doing">${me ? "You · " : ""}${what}</span>${st.state !== "idle" ? `<span class="left">${clock(st.left)}</span>` : ""}`;
+    return (can ? `<button class="prow can${pick ? " picked" : ""}" data-act="nudgepick" data-name="${esc(p.username)}" aria-expanded="${pick}" title="Send ${esc(p.username)} a nudge">${inner}</button>` : `<div class="prow">${inner}</div>`)
+      + (pick ? `<div class="pnudge">${NUDGES.map((t, i) => btn("nudge", esc(t), "tiny on", ` data-name="${esc(p.username)}" data-kind="${i}"`)).join("")}
+        ${p.custom ? `<div class="line"><input id="nudgeText" type="text" aria-label="Your own message" maxlength="${NUDGE_TEXT_MAX}" placeholder="Or type your own message" value="${esc(ui.nudgeText || "")}" spellcheck="false" autocomplete="off">${btn("nudgetext", "Send", "", ` data-name="${esc(p.username)}"`)}</div>` : ""}
+        ${soundsHTML(p)}${p.custom ? "" : `<span class="line">${esc(p.username)} takes only these messages and sounds.</span>`}</div>` : "");
   }).join("") + `</div>`;
 }
 async function loadPeople() {
@@ -997,59 +974,39 @@ async function loadPeople() {
 }
 setInterval(loadPeople, 6000);
 // the countdowns move every second without redrawing the form
-setInterval(() => { const box = onPeople() && !pressing && document.getElementById("peopleBox"); if (box && !writingNudge()) box.innerHTML = peopleRowsHTML(); }, 1000);
+setInterval(() => { const box = onPeople() && !pressing && document.getElementById("peopleBox"); if (box && !writingNudge()) redraw(box, peopleRowsHTML()); }, 1000);
 
 function peopleFormHTML() {
-  const a = ui.acct, busy = a.busy ? " disabled" : "";
-  const problem = a.problem ? `<div class="problem">${esc(a.problem)}</div>` : a.note ? `<div class="note">${esc(a.note)}</div>` : "";
-  const field = (label, id, type, value, hint, max) => `<div class="row"><span>${label}</span><input type="${type}" id="${id}" maxlength="${max}" placeholder="${hint}" value="${esc(value)}" autocomplete="off" spellcheck="false"></div>`;
+  const a = ui.acct, busy = a.busy ? " disabled" : "", working = (text) => a.busy ? "Working…" : text;
+  const problem = a.problem ? problemHTML(a.problem) : a.note ? `<div class="note" role="status">${esc(a.note)}</div>` : "";
+  const mode = (to, text) => btn("acmode", text, "", ` data-mode="${to}"`);
+  const form = (title, text, fields, actions) => `<div class="form"><h2>${title}</h2>${text ? `<p>${text}</p>` : ""}${fields}${problem}<div class="actions">${actions}</div></div>`;
   if (account.signedIn) {
-    return `<div class="form">
-      <div class="row"><span>Account</span><span>Logged in as <b>${esc(account.username)}</b></span></div>
-      <div class="row"><span>Username</span><input type="text" id="acNew" maxlength="20" placeholder="3 to 20 letters, digits or _" value="${esc(a.newName == null ? account.username : a.newName)}" autocomplete="off" spellcheck="false"${busy}><button class="pillbtn" data-act="acrename"${busy}${(a.newName == null ? account.username : a.newName.trim()) === account.username ? " disabled" : ""}>Change</button></div>
-      <div class="row"><span></span><span style="color:var(--muted)">A new username is what other people see. You still log in with your email or your first username.</span></div>
-      <div class="row"><span></span><span style="color:var(--muted)">Logging out takes you off the People list and makes this computer forget the account. You can log in again any time.</span></div>
-      ${problem}
-      ${a.sure ? `<div class="actions"><span style="flex:1;color:#ff8c85;font-size:11px;align-self:center">Delete your account for good?</span><button class="pillbtn" data-act="acnotsure">Keep it</button><button class="pillbtn danger" data-act="acdelete"${busy}>Delete account</button></div>`
-        : `<div class="actions"><button class="pillbtn danger" data-act="acsure" title="Delete this account">Delete…</button><span style="flex:1"></span>
-        <button class="pillbtn" data-act="cancel">Close</button><button class="pillbtn" data-act="aclogout"${busy}>Log out</button></div>`}
-    </div>`;
+    const name = a.newName == null ? account.username : a.newName, same = name.trim() === account.username;
+    return form(`Logged in as ${esc(account.username)}`, "",
+      `<div class="row"><label class="label" for="acNew">Username</label><input type="text" id="acNew" maxlength="20" placeholder="3 to 20 letters, digits or _" value="${esc(name)}" autocomplete="off" spellcheck="false"${busy}>${btn("acrename", "Change", "", busy || (same ? " disabled" : ""))}</div>
+      <p>A new username is what other people see. You still log in with your email or your first username.</p>
+      <p>Logging out takes you off the People list and makes this computer forget the account. You can log in again any time.</p>`,
+      a.sure ? `${btn("acdelete", "Delete account", "danger", busy)}<b class="fill">Delete your account for good?</b>${btn("acnotsure", "Keep it")}`
+        : `${btn("acsure", "Delete…", "remove", ' title="Delete this account"')}${FILL}${btn("cancel", "Close")}${btn("aclogout", "Log out", "", busy)}`);
   }
   if (a.mode === "signup") {
-    return `<div class="form">
-      <div class="row"><span>Sign up</span><span style="color:var(--muted)">An account is optional. It lets you see who is focusing now, and be seen if you choose to.</span></div>
-      ${field("Username", "acName", "text", a.name, "3 to 20 letters, digits or _", 20)}
-      ${field("Email", "acEmail", "email", a.email, "for the code and a forgotten password", 254)}
-      ${field("Password", "acPass", "password", a.password, "8 or more, with a letter and a digit", 128)}
-      ${problem}
-      <div class="actions"><button class="pillbtn" data-act="acmode" data-mode="login">Back</button><button class="pillbtn primary" data-act="accreate"${busy}>${a.busy ? "Working…" : "Create account"}</button></div>
-    </div>`;
+    return form("Sign up", "An account is optional. It lets you see who is focusing now, and be seen if you choose to.",
+      field("Username", "acName", "text", a.name, "3 to 20 letters, digits or _", 20) + field("Email", "acEmail", "email", a.email, "for the code and a forgotten password", 254) + field("Password", "acPass", "password", a.password, "8 or more, with a letter and a digit", 128),
+      FILL + mode("login", "Back") + btn("accreate", working("Create account"), "primary", busy));
   }
   if (a.mode === "code") {
-    return `<div class="form">
-      <div class="row"><span>Code</span><span>We sent a code to your email. Type it here to finish.</span></div>
-      ${field("Code", "acCode", "text", a.code, "6 digits", 10)}
-      ${problem}
-      <div class="actions"><button class="pillbtn" data-act="acresend"${busy}>Send again</button><span style="flex:1"></span><button class="pillbtn" data-act="acmode" data-mode="login">Back</button><button class="pillbtn primary" data-act="acconfirm"${busy}>${a.busy ? "Working…" : "Confirm"}</button></div>
-    </div>`;
+    return form("Confirm your email", "We sent a code to your email. Type it here to finish.", field("Code", "acCode", "text", a.code, "6 digits", 10),
+      btn("acresend", "Send again", "", busy) + FILL + mode("login", "Back") + btn("acconfirm", working("Confirm"), "primary", busy));
   }
   if (a.mode === "reset") {
-    return `<div class="form">
-      <div class="row"><span>Reset</span><span>If that account exists, a code is on its way to its email. Type it with a new password.</span></div>
-      ${field("Code", "acCode", "text", a.code, "6 digits", 10)}
-      ${field("New", "acPass", "password", a.password, "8 or more, with a letter and a digit", 128)}
-      ${problem}
-      <div class="actions"><button class="pillbtn" data-act="acmode" data-mode="login">Back</button><button class="pillbtn primary" data-act="acreset"${busy}>${a.busy ? "Working…" : "Save password"}</button></div>
-    </div>`;
+    return form("New password", "If that account exists, a code is on its way to its email. Type it with a new password.",
+      field("Code", "acCode", "text", a.code, "6 digits", 10) + field("Password", "acPass", "password", a.password, "8 or more, with a letter and a digit", 128),
+      FILL + mode("login", "Back") + btn("acreset", working("Save password"), "primary", busy));
   }
-  return `<div class="form">
-    <div class="row"><span>People</span><span style="color:var(--muted)">Log in to see who is focusing right now. Optional: KaizeNotch works the same without an account.</span></div>
-    ${field("Username", "acName", "text", a.name, "or your email", 254)}
-    ${field("Password", "acPass", "password", a.password, "", 128)}
-    ${problem}
-    <div class="actions"><button class="pillbtn" data-act="acforgot"${busy}>Forgot password</button><span style="flex:1"></span><button class="pillbtn" data-act="cancel">Close</button>
-      <button class="pillbtn" data-act="acmode" data-mode="signup">Sign up</button><button class="pillbtn primary" data-act="aclogin"${busy}>${a.busy ? "Working…" : "Log in"}</button></div>
-  </div>`;
+  return form("People", "Log in to see who is focusing right now. Optional: KaizeNotch works the same without an account.",
+    field("Username", "acName", "text", a.name, "or your email", 254) + field("Password", "acPass", "password", a.password, "", 128),
+    `<button class="link" data-act="acforgot"${busy}>Forgot password</button>${FILL}${btn("cancel", "Close")}${mode("signup", "Sign up")}${btn("aclogin", working("Log in"), "primary", busy)}`);
 }
 
 // One account action: the button says Working…, a problem is shown in the form
@@ -1067,7 +1024,7 @@ const acctActions = {
     const r = await invoke("account_log_in", { name: a.name, password: a.password });
     if (r && r.needsCode) { a.mode = "code"; a.code = ""; a.note = "Your email is not confirmed yet. Type the code we sent, or press Send again."; return; }
     account = r; a.password = ""; a.mode = "login"; people = null;
-    ui.people = false; ui.tab = PEOPLE_TAB; enterGrid = true;
+    ui.people = false; ui.tab = PEOPLE_TAB;
     loadPeople();
   }),
   accreate: () => acct(async (a) => {
@@ -1079,7 +1036,7 @@ const acctActions = {
     a.code = "";
     if (!a.password) { a.mode = "login"; a.note = "Email confirmed. Log in now."; return; }
     const r = await invoke("account_log_in", { name: a.name, password: a.password });   // straight in after signing up
-    if (r && !r.needsCode) { account = r; a.password = ""; a.mode = "login"; people = null; ui.people = false; ui.tab = PEOPLE_TAB; enterGrid = true; loadPeople(); }
+    if (r && !r.needsCode) { account = r; a.password = ""; a.mode = "login"; people = null; ui.people = false; ui.tab = PEOPLE_TAB; loadPeople(); }
   }),
   acresend: () => acct(async (a) => { await invoke("account_resend", { username: a.name }); a.note = "A new code is on its way."; }),
   acforgot: () => acct(async (a) => { await invoke("account_forgot", { name: a.name }); a.mode = "reset"; a.code = ""; a.password = ""; }),
@@ -1098,90 +1055,97 @@ const acctActions = {
   aclogout: () => acct(async (a) => { account = await invoke("account_log_out"); forgetVoice(); ui.got = null; people = null; ui.allow = null; ui.audPick = null; ui.audAdd = ""; a.sure = false; leavePeople(); }),
   acdelete: () => acct(async (a) => { account = await invoke("account_delete"); forgetVoice(); ui.got = null; people = null; a.sure = false; a.name = ""; leavePeople(); a.note = "Your account was deleted."; }),
 };
-function formHTML() {
-  if (ui.startup) return startupFormHTML();
-  if (ui.people) return peopleFormHTML();
-  if (ui.nine) return nineFormHTML();
-  if (ui.praying) return prayerFormHTML();
-  if (ui.quitting) {
+// The form that is open, by name; "" when none is
+const formOpen = () => ui.asking ? "ask:" + ui.asking : ui.startup ? "startup" : ui.people ? "people:" + (account.signedIn ? "in" : ui.acct.mode) : ui.nine ? "nine" : ui.praying ? "pray"
+  : ui.quitting ? "quit" : ui.sharing ? "share" : ui.addingCat ? "cat" : ui.adding ? "add" : ui.editing !== null ? "edit" : ui.choosing ? "choose" : S.autostart && S.autostart.ask ? "offer" : "";
+const FORMS = {
+  startup: startupFormHTML, people: peopleFormHTML, nine: nineFormHTML, pray: prayerFormHTML, share: shareHTML, offer: startupOfferHTML, ask: questionHTML,
+  quit: () => `<div class="form"><h2>Quit KaizeNotch?</h2><p>KaizeNotch closes and the pill disappears until you open it again.${run ? " The running session is saved first." : ""}</p>
+    <div class="actions">${FILL}${btn("cancel", "Cancel")}${btn("quit", "Quit KaizeNotch", "danger")}</div></div>`,
+  add: () => `<div class="form"><h2>New ${esc(cat(ui.tab).label)} activity</h2>
+    <div class="row"><input type="text" id="newName" maxlength="${MAX_NAME}" placeholder="Name of the activity" aria-label="Name of the activity" value="${esc(ui.newName)}">${btn("cancel", "Cancel")}${btn("saveadd", "Add", "primary")}</div>${problemHTML(ui.addProblem)}</div>`,
+  cat: () => `<div class="form"><h2>New tab</h2>
+    <div class="row"><input type="text" id="catName" maxlength="16" placeholder="e.g. Quran Club" aria-label="Name of the tab" value="${esc(ui.catName)}">${btn("cancel", "Cancel")}${btn("savecat", "Add tab", "primary")}</div>${problemHTML(ui.catProblem)}</div>`,
+  edit: () => {
+    const e = ui.edit, opts = S.categories.map((c) => `<option value="${esc(c.key)}" ${c.key === e.category ? "selected" : ""}>${esc(c.label)}</option>`).join("");
+    const step = (act, value, what) => `<span class="step">${iconBtn(act + "-", "−", "Less " + what)}<b>${value} min</b>${iconBtn(act + "+", "+", "More " + what)}</span>`;
     return `<div class="form">
-      <div class="row"><span>Quit?</span><span>KaizeNotch closes and the pill disappears until you open it again.${run ? " The running session is saved first." : ""}</span></div>
-      <div class="actions"><button class="pillbtn" data-act="cancel">Cancel</button><button class="pillbtn primary quitbtn" data-act="quit">Quit KaizeNotch</button></div>
-    </div>`;
-  }
-  if (ui.sharing) return shareHTML();
-  if (ui.addingCat) {
-    return `<div class="form">
-      <div class="row"><span>New tab</span><input type="text" id="catName" maxlength="16" placeholder="e.g. Quran Club" value="${esc(ui.catName)}"></div>
-      ${ui.catProblem ? `<div class="problem">${esc(ui.catProblem)}</div>` : ""}
-      <div class="actions"><button class="pillbtn" data-act="cancel">Cancel</button><button class="pillbtn primary" data-act="savecat">Add tab</button></div>
-    </div>`;
-  }
-  if (ui.editing !== null) {
-    const e = ui.edit;
-    const opts = S.categories.map((c) => `<option value="${esc(c.key)}" ${c.key === e.category ? "selected" : ""}>${esc(c.label)}</option>`).join("");
-    return `<div class="form">
-      <div class="row"><span>Name</span><input type="text" id="editName" maxlength="${MAX_NAME}" value="${esc(e.name)}"></div>
-      <div class="row"><span>Focus</span><span class="step"><button data-act="min-">−</button><b>${e.minutes} min</b><button data-act="min+">+</button></span>
-        <span style="width:16px"></span><span style="color:var(--muted)">Break</span><span class="step"><button data-act="brk-">−</button><b>${e.breakMinutes} min</b><button data-act="brk+">+</button></span></div>
-      <div class="row"><span>Tab</span><select id="editCat">${opts}</select></div>
-      <div class="row"><span>Choices</span><input type="text" id="editOptions" placeholder="e.g. Subuh, Zohor, Asar (optional)" value="${esc(e.options)}"></div>
-      ${e.category !== "academic" ? `<label class="row toggle"><span>Habit</span><input type="checkbox" id="editHabit" ${e.isHabit ? "checked" : ""}> counts toward a perfect day (off = time only)</label>` : ""}
-      <div class="actions"><button class="pillbtn danger" data-act="delete">Delete</button><span style="flex:1"></span><button class="pillbtn" data-act="cancel">Cancel</button><button class="pillbtn primary" data-act="save">Save</button></div>
-    </div>`;
-  }
-  if (ui.choosing) {
+      ${field("Name", "editName", "text", e.name, "Name of the activity", MAX_NAME)}
+      <div class="row"><span class="label">Focus</span>${step("min", e.minutes, "focus")}<span class="label second">Break</span>${step("brk", e.breakMinutes, "break")}</div>
+      <div class="row"><label class="label" for="editCat">Tab</label><select id="editCat">${opts}</select></div>
+      ${field("Choices", "editOptions", "text", e.options, "e.g. Subuh, Zohor, Asar (optional)", 200)}
+      ${e.category !== "academic" ? `<div class="row"><label class="label" for="editHabit">Habit</label><label class="check"><input type="checkbox" id="editHabit" ${e.isHabit ? "checked" : ""}> Counts toward a perfect day (off = time only)</label></div>` : ""}
+      ${problemHTML(ui.editProblem)}
+      <div class="actions">${btn("ask", "Delete…", "remove", ' data-what="subject"')}${FILL}${btn("cancel", "Cancel")}${btn("save", "Save", "primary")}</div></div>`;
+  },
+  choose: () => {
     const s = ui.choosing, d = doneSet();
-    const buttons = s.options.map((o, i) => `<button style="--i:${i}" class="${d.has(s.name + "|" + o) ? "done" : ""}" data-act="choose" data-opt="${esc(o)}">${esc(o)}</button>`).join("");
-    return `<div class="form" style="--c:${esc(accent(s.name))}">
-      <div class="row"><span>${esc(s.name)}</span><span style="color:var(--muted)">${ui.choosingTick ? "Which one did you do?" : "Which one now?"}</span></div>
-      <div class="choices">${buttons}</div>
-      <div class="actions"><button class="pillbtn" data-act="cancelchoose">Cancel</button></div>
-    </div>`;
-  }
-  if (S.autostart && S.autostart.ask) return startupOfferHTML();
-  return "";
-}
+    return `<div class="form"><h2>${esc(s.name)}: ${ui.choosingTick ? "which one did you do?" : "which one now?"}</h2>
+      <div class="choices">${s.options.map((o) => `<button class="btn" data-act="choose" data-opt="${esc(o)}">${d.has(s.name + "|" + o) ? ICON.check + '<span class="sub">' + esc(o) + "</span>" : esc(o)}</button>`).join("")}</div>
+      <div class="actions">${FILL}${btn("cancelchoose", "Cancel")}</div></div>`;
+  },
+};
 
-function renderPanel() {
-  if (ui.tab === PEOPLE_TAB && !account.signedIn) leavePeople();   // logged out somewhere else
-  if (ui.tab === AI_TAB && !nine.connected) leaveAI();
-  const list = S.subjects.filter((s) => s.category === ui.tab);
-  const add = ui.adding
-    ? `<div class="tile add" style="padding:8px"><input type="text" id="newName" maxlength="${MAX_NAME}" placeholder="Name, then Enter" value="${esc(ui.newName)}" style="width:100%;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px;outline:none"></div>`
-    : `<button class="tile add" data-act="add" title="Add an activity"><span class="ring">${ICON.plus}</span><span class="meta">Add activity</span></button>`;
-  const foot = ui.flash ? `<span class="flash">${esc(ui.flash)}</span>` : ui.problem ? `<span style="color:#ff8c85">${esc(ui.problem)}</span>` : `<span><b class="chip">${timeLabel(todayTotal())} today</b><button class="ver" data-act="checkupdate" title="Check for updates">${checking ? "Checking…" : "v" + esc(S.version || "?")}</button>${update ? `<button class="update" data-act="update" title="Open the download page. With Scoop: quit KaizeNotch, then scoop update; scoop update kaizenotch">Update v${esc(update)} ↗</button>` : ""}</span>`;
-  // a redraw replaces the fields: remember the one in use (and the tab strip's scroll) to put them back
-  const active = document.activeElement, keepId = active && active.id, keepAct = active && active.dataset && active.dataset.act;
-  const sel = active && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
-  const strip = document.querySelector("#panel .tabs"), keepScroll = strip ? strip.scrollLeft : 0;
-  $("#panel").innerHTML = `${gotHTML()}${statusHTML()}${tabsHTML()}${formHTML()}
-    ${onPeople() ? peopleTabHTML() : onAI() ? aiTabHTML() : `<div class="grid${enterGrid ? " enter" : ""}">${list.map(tileHTML).join("")}${add}</div>`}
-    <div class="foot">${foot}<span class="links">${S.prayer ? `<button data-act="pray" title="Prayer times">${MOON}${(() => { const n = nextPrayer(); return n ? esc(n.name) + " " + esc(n.label) : "Prayer times"; })()}</button>` : ""}${share.available ? `<button data-act="share" title="Share my report on the web">${share.state === "on" ? '<span class="live"></span>Sharing' : ICON.share + "Share"}</button>` : ""}${account.available ? `<button data-act="people" title="People: who is focusing now">${account.signedIn && account.show ? '<span class="live"></span>' : PERSON}People</button>` : ""}<button data-act="report" title="Open my report">${ICON.chart}Report</button></span></div>`;
-  enterGrid = false;
-  const again = keepId ? document.getElementById(keepId) : keepAct ? document.querySelector(`#panel .form [data-act="${keepAct}"]`) : null;
+// A redraw replaces the buttons and fields: the one in use gets the focus back, with its cursor, and what
+// was scrolled stays where it was
+function hook(el) {
+  if (!el || !el.closest || !el.closest("#panel")) return "";
+  if (el.id) return "#" + el.id;
+  if (!el.dataset.act) return "";
+  return "#panel " + ["act", "what", "key", "name", "opt", "kind", "sound", "aud", "mode"].filter((k) => k in el.dataset).map((k) => `[data-${k}="${CSS.escape(el.dataset[k])}"]`).join("");
+}
+function redraw(box, html) {
+  const active = document.activeElement, was = hook(active), sel = active && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
+  const scrolled = [".mid", ".plist"].map((q) => { const el = box.querySelector(q); return el ? el.scrollTop : 0; });
+  box.innerHTML = html;
+  [".mid", ".plist"].forEach((q, i) => { const el = box.querySelector(q); if (el) el.scrollTop = scrolled[i]; });
+  const again = was && document.querySelector(was);
   if (again && again !== document.activeElement) {
     again.focus({ preventScroll: true });
     if (sel && again.setSelectionRange) { try { again.setSelectionRange(sel[0], sel[1]); } catch (_) { /* not a text field */ } }
   }
-  const strip2 = document.querySelector("#panel .tabs");
-  if (strip2) {
-    strip2.scrollLeft = keepScroll;
-    const on = strip2.querySelector(".tab.on");
-    if (on && (on.offsetLeft < strip2.scrollLeft || on.offsetLeft + on.offsetWidth > strip2.scrollLeft + strip2.clientWidth)) strip2.scrollLeft = Math.max(0, on.offsetLeft - 12);
-  }
-  // forms and the status row animate in only when they are new, not on every redraw
-  const form = document.querySelector("#panel .form"), status = document.querySelector("#panel .status");
-  const formKind = ui.startup ? "startup" : ui.nine ? "nine" : ui.people ? "people:" + (account.signedIn ? "in" : ui.acct.mode) : ui.praying ? "pray" : ui.quitting ? "quit" : ui.sharing ? "share" : ui.addingCat ? "cat" : ui.editing !== null ? "edit" : ui.choosing ? "choose:" + ui.choosing.name : S.autostart && S.autostart.ask ? "offer" : "";
-  const statusKind = run ? "run:" + run.name : rest ? "rest" : lastPray;
-  if (form && formKind !== lastForm) form.classList.add("enter");
-  if (status && statusKind !== lastStatus) status.classList.add("enter");
-  lastForm = formKind;
-  lastStatus = statusKind;
+  return again ? "" : was;          // the button that had the focus and is gone
 }
-
-let enterGrid = false;            // the next panel draw drops the tiles in one after another
-let lastForm = "", lastStatus = "";
+// The tab strip fades at an edge that has more behind it
+function fadeTabs() {
+  const t = document.querySelector("#panel .tabs");
+  if (!t) return;
+  t.classList.toggle("more-l", t.scrollLeft > 2);
+  t.classList.toggle("more-r", t.scrollLeft + t.clientWidth < t.scrollWidth - 2);
+}
+let lastForm = "", lastView = "", lost = "", opener = "";
+function renderPanel() {
+  if (ui.tab === PEOPLE_TAB && !account.signedIn) leavePeople();   // logged out somewhere else
+  if (ui.tab === AI_TAB && !nine.connected) leaveAI();
+  const open = formOpen(), form = open ? FORMS[open.split(":")[0]]() : "";
+  // an offer sits above the tiles; every other form takes the place of tabs, tiles and foot until it is closed
+  const alone = form && open !== "offer" && !(open === "nine" && ui.nine.offer);
+  const said = ui.flash ? `<div class="say" role="status">${esc(ui.flash)}</div>` : problemHTML(ui.problem);
+  const content = ui.menu ? menuHTML() : onPeople() ? peopleTabHTML() : onAI() ? aiTabHTML() : gridHTML();
+  const old = document.querySelector("#panel .tabs"), keep = old ? old.scrollLeft : 0;
+  const gone = redraw($("#panel"), GRIP + gotHTML() + statusHTML() + (alone ? `<div class="mid">${form}${said}</div>` : `${tabsHTML()}<div class="mid">${form}${content}</div>${footHTML()}`));
+  const strip = document.querySelector("#panel .tabs"), mid = document.querySelector("#panel .mid");
+  if (strip) {
+    strip.scrollLeft = keep;
+    const on = strip.querySelector(".tab.on"), left = on ? on.offsetLeft - strip.offsetLeft : 0;
+    if (on && (left - 30 < strip.scrollLeft || left + on.offsetWidth + 30 > strip.scrollLeft + strip.clientWidth)) strip.scrollLeft = left + on.offsetWidth / 2 - strip.clientWidth / 2;
+    fadeTabs();
+  }
+  const names = [...document.querySelectorAll("#panel .tile .name")], long = names.map((n) => n.scrollWidth > n.clientWidth);
+  names.forEach((n, i) => { if (long[i]) n.closest(".tile").classList.add("long"); });
+  const view = open + ui.tab + ui.menu;
+  if (view !== lastView) mid.scrollTop = 0;
+  lastView = view;
+  // The keyboard's place: a button that opened a form is gone with the tiles, so the focus goes into the
+  // form, and back to that button (or the three dots) when the form is closed
+  if (gone) lost = gone; else if (document.activeElement !== document.body) lost = "";
+  if (open !== lastForm && lost) {
+    if (alone && !lastForm) opener = lost;
+    const to = alone ? mid.querySelector('[data-act="keep"]') || mid.querySelector("input:not([readonly]), button, select") : document.querySelector(opener || "#none") || document.querySelector('#panel [data-act="more"]');
+    if (to) { to.focus({ preventScroll: true }); lost = ""; }
+  }
+  lastForm = open;
+}
 
 // Tell the shared page what is running right now (Rust sends it only if sharing is on and allowed).
 // Called from render(), so every start, pause, stop and break is covered; sent only when it changes.
@@ -1240,30 +1204,18 @@ function renderClockOnly() {
   const t0 = run || rest;
   if (!t0) return;
   heartbeat();
-  const text = clock(t0.remaining), cls = urgencyClass() + " busy" + (rest && !run ? " rest" : "");
-  const stamp = text + "|" + cls;
+  const text = clock(t0.remaining), tint = clockTint(), stamp = text + tint;
   if (stamp === lastTick) return;                 // four ticks a second, one change a second
   lastTick = stamp;
   syncGlow();
-  const pill = $("#pill");
-  if (pill.className.replace(" swap", "") !== cls) pill.className = cls;   // only when it changes, so the motion is not restarted
-  const p = progress();
-  pill.style.setProperty("--p", p);
-  const pc = pill.querySelector(".clock");
-  if (pc) pc.textContent = text; else renderPill();
-  const el = document.querySelector("[data-clock]");
-  if (el) el.textContent = text;
-  const st = document.querySelector("#panel .status");
-  if (st) st.style.setProperty("--p", p);
-  if (st && run) {
-    st.classList.toggle("soon", urgency() === "soon");
-    st.classList.toggle("final", urgency() === "final");
-    st.classList.toggle("last10", run.remaining <= 10 && !run.paused);
-  }
+  setAll("[data-clock]", text);
+  document.querySelectorAll("[data-clock]").forEach((el) => el.parentElement.style.setProperty("--t", tint));   // nearly done: orange, then red
+  if (text.length !== lastLength) { lastLength = text.length; syncPillWidth(); }                             // 100:00 -> 99:59
 }
+let lastLength = 5;
 
 // The shape (#notch) is the pill unless --w / --h are set; CSS moves it between sizes on a spring
-const PANEL_W = 560;
+const PANEL_W = 440;
 function setShape(w, h) {
   const n = $("#notch");
   if (w) { n.style.setProperty("--w", w + "px"); n.style.setProperty("--h", h + "px"); }
@@ -1277,7 +1229,8 @@ let closing = false;
 function fit() {
   requestAnimationFrame(async () => {
     if (!ui.open || closing) return;
-    const want = Math.ceil($("#panel").scrollHeight);
+    const panel = $("#panel"), mid = panel.querySelector(".mid");
+    const want = Math.ceil(panel.offsetHeight + (mid ? mid.scrollHeight - mid.clientHeight : 0));   // all of it, also what is scrolled away
     if (want === lastHeight) return;
     const growing = want > lastHeight;
     lastHeight = want;
@@ -1285,6 +1238,8 @@ function fit() {
     if (growing) {
       const got = await invoke("set_expanded", { expanded: true, height: want }).catch(() => want);
       if (mine !== fitToken || !ui.open || closing) return;
+      // a small screen allows less: the middle scrolls, the tabs and the foot stay
+      if (got && got < want) panel.style.setProperty("--room", got + "px"); else panel.style.removeProperty("--room");
       setShape(PANEL_W, Math.min(want, got || want));
     } else {
       setShape(PANEL_W, want);
@@ -1307,8 +1262,8 @@ let hovering = false;
 let overGrip = false;   // the mouse is on the pill's grip (its left end): the panel stays shut, so the pill can be dragged
 
 // Is this point (page pixels) on the grip of the closed pill? A little wider than the dots, for an easy aim.
-const GRIP_ZONE = 26;
-const PILL_REACH = 46;
+const GRIP_ZONE = 20;
+const PILL_REACH = 42;
 function gripAt(x, y) {
   if (ui.open) return false;
   const r = $("#pill").getBoundingClientRect();
@@ -1317,7 +1272,10 @@ function gripAt(x, y) {
 
 // inside: the mouse is over the window. x, y: where (page pixels), when known. again: act even if nothing changed.
 function setHover(inside, x, y, again) {
-  if (inside && !ui.open && y > PILL_REACH) inside = false;   // on the glow's room below the pill, not on the pill
+  if (inside && !ui.open && x !== undefined) {                // in the window's margin beside or below the pill, not on the pill
+    const r = $("#notch").getBoundingClientRect();
+    if (y > PILL_REACH || x < r.left - 4 || x > r.right + 4) inside = false;
+  }
   const was = hovering, wasGrip = overGrip;
   hovering = inside;
   if (!inside) overGrip = false;
@@ -1352,8 +1310,8 @@ function openPanel() {
   ui.open = true;
   closing = false;
   lastHeight = 0;
-  enterGrid = true;
-  lastForm = lastStatus = "";
+ 
+  lastForm = "";
   notch.classList.remove("closing", "pop", "peek");
   notch.classList.add("opening");
   render();
@@ -1378,12 +1336,12 @@ function closePanel() {
       fit();
       return;
     }
-    ui.open = false;
+    ui.open = ui.menu = false;
     ui.problem = "";
     lastHeight = 0;
     notch.classList.remove("closing");
     render();
-    invoke("set_expanded", { expanded: false, wide: pillWide, glow: glowRoom });
+    invoke("set_expanded", pillSize());
   }, 430);
 }
 // Rust says where the mouse is in screen pixels from the window's corner; the page thinks in its own pixels
@@ -1420,10 +1378,14 @@ document.addEventListener("click", async (ev) => {
     case "pause": togglePause(); break;
     case "stop": await stop(false); break;
     case "skip": endBreak(false); break;
-    case "tab": if (ui.tab !== el.dataset.key) enterGrid = true; ui.tab = el.dataset.key; ui.adding = false; if (onAI()) { showAI(); break; } render(); if (onPeople()) loadPeople(); break;
-    case "rmcat": await removeCategory(el.dataset.key); break;
-    case "add": ui.editing = null; ui.adding = true; render(); focusFirstInput(); break;
-    case "addcat": ui.addingCat = true; ui.catName = ""; ui.catProblem = ""; render(); focusFirstInput(); break;
+    case "tab": ui.tab = el.dataset.key; ui.adding = ui.menu = false; if (onAI()) { showAI(); break; } render(); if (onPeople()) loadPeople(); break;
+    case "more": ui.menu = !ui.menu; render(); break;
+    case "ask": ui.asking = el.dataset.what; ui.askProblem = ""; render(); break;
+    case "keep": ui.asking = null; render(); break;
+    case "rmcat": await removeCategory(ui.tab); break;
+    case "add": cancelEdit(); ui.adding = true; render(); focusFirstInput(); break;
+    case "saveadd": await addSubject(); break;
+    case "addcat": cancelEdit(); ui.addingCat = true; ui.catName = ""; ui.catProblem = ""; render(); focusFirstInput(); break;
     case "savecat": await addCategory(); break;
     case "cancel": cancelEdit(); break;
     case "save": await saveEdit(); break;
@@ -1448,7 +1410,7 @@ document.addEventListener("click", async (ev) => {
     case "aiconnect": await connectNine(); break;
     case "airefresh": invoke("nine_refresh", { force: true }).catch(() => {}); break;
     case "aiopen": invoke("nine_open"); break;
-    case "aioff": nine = await invoke("nine_disconnect"); leaveAI(); enterGrid = true; flash("9router disconnected", 3); break;
+    case "aioff": ui.asking = null; nine = await invoke("nine_disconnect"); leaveAI(); flash("9router disconnected", 3); break;
     case "startup": cancelEdit(); ui.startup = true; render(); break;
     case "autoyes": await setStartup(true); break;
     case "autolater":
@@ -1488,6 +1450,7 @@ document.addEventListener("click", async (ev) => {
       render();
       break;
     case "sharestop":
+      ui.asking = null;
       share = { ...share, state: "working", error: null };
       render();
       share = await invoke("share_stop");
@@ -1497,17 +1460,18 @@ document.addEventListener("click", async (ev) => {
       cancelEdit();
       ui.acct.problem = ui.acct.note = "";
       account = await invoke("account_info");
-      // logged in: the foot's button goes to the People tab; "Account" on that tab opens the form
-      if (account.signedIn && !el.closest(".plinks")) { if (ui.tab !== PEOPLE_TAB) enterGrid = true; ui.tab = PEOPLE_TAB; render(); loadPeople(); break; }
+      // logged in: the menu's button goes to the People tab; "Account" on that tab opens the form
+      if (account.signedIn && !el.closest(".links")) { ui.tab = PEOPLE_TAB; render(); loadPeople(); break; }
       ui.people = true;
       render();
       break;
     }
-    case "nudgepick": ui.acct.problem = ""; ui.nudgeText = ""; ui.nudgeTo = ui.nudgeTo === el.dataset.name ? null : el.dataset.name; render(); break;
+    case "nudgepick": ui.acct.problem = ""; ui.nudgeText = ""; ui.nudgeTo = ui.nudgeTo === el.dataset.name ? null : el.dataset.name; render();
+      { const box = document.querySelector("#panel .pnudge"); if (box) box.scrollIntoView({ block: "nearest" }); } break;
     case "nudgetext": await sendOwn(el.dataset.name); break;
     case "voiceuse": localStorage.setItem("nudgeVoice", "1"); if (myVoice()) playWav(myVoice()).catch(() => {}); render(); break;
     case "voicepick": ui.picking = true; voiceFile.click(); break;
-    case "voicedrop": await acct(async () => { account = await invoke("account_voice", { wav: null }); forgetVoice(); }); break;
+    case "voicedrop": ui.asking = null; await acct(async () => { account = await invoke("account_voice", { wav: null }); forgetVoice(); }); break;
     case "gotplay": if (ui.got) playWav(ui.got.wav).catch(() => {}); break;
     case "gotclose": ui.got = null; render(); break;
     case "nudgesound": pickNudgeSound(Number(el.dataset.sound)); break;
@@ -1590,8 +1554,6 @@ document.addEventListener("change", async (ev) => {
 document.addEventListener("keydown", async (ev) => {
   const id = ev.target.id;
   if (ev.key === "Escape") { ui.choosing = null; cancelEdit(); return; }
-  // tiles are focusable: Enter or Space starts them, like a click
-  if ((ev.key === "Enter" || ev.key === " ") && ev.target.matches && ev.target.matches(".tile[role=button]")) { ev.preventDefault(); ev.target.click(); return; }
   if (ev.key !== "Enter") return;
   if (id === "acName" || id === "acEmail" || id === "acPass" || id === "acCode") {
     const m = ui.acct.mode;
@@ -1617,14 +1579,7 @@ document.addEventListener("wheel", (ev) => {
   if (strip && strip.scrollWidth > strip.clientWidth && Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) { strip.scrollLeft += ev.deltaY; ev.preventDefault(); }
 }, { passive: false });
 
-// The spotlight inside a tile follows the mouse
-document.addEventListener("pointermove", (ev) => {
-  const tile = ev.target.closest && ev.target.closest(".tile");
-  if (!tile) return;
-  const r = tile.getBoundingClientRect();
-  tile.style.setProperty("--mx", ev.clientX - r.left + "px");
-  tile.style.setProperty("--my", ev.clientY - r.top + "px");
-});
+document.addEventListener("scroll", (ev) => { if (ev.target.classList && ev.target.classList.contains("tabs")) fadeTabs(); }, true);
 
 // Dragging: hold the pill (its grip at the left end never opens the panel), or the grip at the top left
 // of the panel, and move the mouse
@@ -1707,23 +1662,18 @@ function jellyStep(now) {
   const still = !jelly.held && Math.abs(jelly.skew) < 0.05 && Math.abs(jelly.skewV) < 0.5 && Math.abs(jelly.sx - 1) < 0.002 && Math.abs(jelly.sxV) < 0.02
     && Math.abs(jelly.sy - 1) < 0.002 && Math.abs(jelly.syV) < 0.02;
   if (still || calm.matches) {
-    body.style.transform = ""; body.style.boxShadow = ""; pill.style.translate = "";
+    body.style.transform = ""; pill.style.translate = "";
     Object.assign(jelly, { raf: 0, skew: 0, skewV: 0, rot: 0, rotV: 0, sx: 1, sxV: 0, sy: 1, syV: 0, wasHeld: false });
     return;
   }
   // Never wider than the window (a lean pushes the corners out sideways, so that is taken off the
   // width); a little taller is fine (there is room below).
-  const w = body.offsetWidth || 220, hgt = body.offsetHeight || 40, tall = Math.min(jelly.sy, 1.06);
+  const w = body.offsetWidth || 200, hgt = body.offsetHeight || 36, tall = Math.min(jelly.sy, 1.06);
   const reach = hgt * tall * Math.tan(Math.abs(jelly.skew) * Math.PI / 180) / w;
   const wide = Math.max(0.5, Math.min(jelly.sx, 1 - reach));
   body.style.transform = `skewX(${jelly.skew.toFixed(2)}deg) rotate(${jelly.rot.toFixed(2)}deg) scale(${wide.toFixed(4)}, ${tall.toFixed(4)})`;
-  // a trail of light behind it, and what is written on it slides back a little, as if it had weight
-  const lim = (n, m) => Math.max(-m, Math.min(m, n));
-  const tx = lim(-jelly.vx / 60, 12), ty = lim(-jelly.vy / 90, 5), glow = Math.min(Math.hypot(jelly.vx, jelly.vy) / 700, 1);
-  body.style.boxShadow = jelly.held
-    ? `inset 0 0 0 1px rgba(255,255,255,.26), inset ${(tx * 1.6).toFixed(1)}px ${(ty * 1.6).toFixed(1)}px 22px rgba(120,175,255,${(0.28 + 0.4 * glow).toFixed(2)}), ${tx.toFixed(1)}px ${ty.toFixed(1)}px ${(6 + 10 * glow).toFixed(1)}px rgba(110,170,255,${(0.55 * glow).toFixed(2)})`
-    : "";
-  pill.style.translate = ui.open ? "" : `${lim(-jelly.vx / 110, 9).toFixed(1)}px 0`;
+  // what is written on it slides back a little, as if it had weight
+  pill.style.translate = ui.open ? "" : `${Math.max(-9, Math.min(9, -jelly.vx / 110)).toFixed(1)}px 0`;
   jelly.raf = requestAnimationFrame(jellyStep);
 }
 setInterval(() => {

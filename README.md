@@ -36,19 +36,19 @@ It needs Windows 10 or 11. The installer fetches Microsoft's WebView2 runtime if
 | Do this | What happens |
 |---|---|
 | Hover the pill | It grows into the panel, like the MacBook notch |
-| Hold the ⠿ grip at the left end of the pill and move the mouse | Drag it anywhere without opening the panel; it stays there next time. Dropped near the top edge it docks there and hangs from the edge; elsewhere it floats. Resting the mouse on the grip never opens the panel; anywhere else on the pill opens it after a moment. The ⠿ grip at the top left of the open panel does the same. Double-click either grip to put it back at the top centre |
-| Tap a tile | A pomodoro starts, and the pill widens to show the activity in one oval and the clock in another (orange near the end, red in the last minute, blue on a break). Activities with choices ask first (Pray → Asar) |
-| ✓ on a tile | "I already did it": logs the habit without running the timer |
-| Pencil on a tile | Change the name, length, break, tab, choices, or habit / time only |
-| **+** after the tabs | Add your own category |
-| **Prayer times** (bottom of the panel) | Switch on a countdown to each prayer and pick your place (see below) |
-| **Share** (bottom of the panel) | Get a link to your report, copy it, or stop sharing |
-| **✕** (top right of the panel) | Quit KaizeNotch |
+| Hold the dots at the left end of the pill and move the mouse | Drag it anywhere without opening the panel; it stays there next time. Dropped near the top edge it docks there and hangs from the edge; elsewhere it floats. Resting the mouse on the dots never opens the panel; anywhere else on the pill opens it after a moment. The same dots at the top left of the open panel, and the empty space beside the tabs, move it too. Double-click the dots to put it back at the top centre |
+| Tap a tile | A pomodoro starts, and the pill shows the activity in one oval and the clock in another (orange near the end, red in the last minute, blue on a break, grey with a pause sign while paused). Activities with choices ask first (Pray → Asar) |
+| Hover a tile, then ✓ | "I already did it": logs the habit without running the timer |
+| Hover a tile, then the pencil | Change the name, length, break, tab, choices, or habit / time only. **Delete…** asks before it removes anything |
+| The pictures at the top | The tabs; the open one shows its name. More than fit: scroll them with the mouse wheel |
+| **+** beside the tabs | Add your own category. **×** on an open one of yours removes it, after asking |
+| **Report** (bottom of the panel) | Open your report in the browser |
+| **⋯** (bottom right of the panel) | Everything else: **Prayer times**, **Share**, **People**, **Start with Windows**, **Check for updates** and **Quit KaizeNotch** |
 | Tray icon | The same: Open My Report, Share My Report on the Web, Start with Windows, Quit. **Transparent** switches the see-through background on or off |
 
-When a newer version is out, the bottom of the panel shows a green **Update v0.3.0 ↗** button and the
-pill carries a small green arrow. Press the version number at the bottom of the panel to check at any time. To update:
-with Scoop, quit KaizeNotch (✕) and run `scoop update` then `scoop update kaizenotch`; otherwise
+When a newer version is out, the bottom of the panel shows a green **Update ↗** button and the
+pill carries a small green arrow. **⋯ → Check for updates** shows your version and checks at any time. To update:
+with Scoop, quit KaizeNotch (**⋯ → Quit KaizeNotch**) and run `scoop update` then `scoop update kaizenotch`; otherwise
 download and run the new installer. Opening KaizeNotch twice keeps the one already running.
 
 The four built-in tabs are Academic, Health, Soul and Personal. Academic activities share one
@@ -70,14 +70,14 @@ Sessions. At the top right of the page you can choose how it looks; your browser
 
 ## Prayer times (off until you turn them on)
 
-**Prayer times** at the bottom of the panel: tick the box, pick your city (or **Somewhere else** and
+**⋯ → Prayer times** at the bottom of the panel: tick the box, pick your city (or **Somewhere else** and
 type the latitude and longitude) and the method used where you live.
 
 - Ten minutes before each prayer the pill turns golden and counts down to it (**Asar · 09:59**), with
   a chime. At the time it says **Now**. If a pomodoro is running it is left alone: its countdown
   gets a golden oval of its own in the pill.
-- Open the panel to start that prayer's timer (▶), tick it as already prayed (✓), or hide the
-  reminder (✕). The ▶ and ✓ need an activity with that prayer among its choices, like the built-in
+- Open the panel to start that prayer's timer (**Start**), tick it as done (**Already prayed**), or hide the
+  reminder (✕). The first two need an activity with that prayer among its choices, like the built-in
   **Pray** (Subuh, Zohor, Asar, Maghrib, Isyak).
 - The times are worked out on your computer from the place and the date. Nothing is sent anywhere.
   They can differ from your mosque's timetable by a few minutes.
@@ -91,7 +91,7 @@ account's limit is left, and glow while an AI request is running. This works the
   this computer) and its dashboard password. If a 9router is already running on this computer, the
   panel offers it once.
 - **On the pill:** the limit closest to running out, for example **Claude 5h · 82%**: green from 50%,
-  orange from 20%, red under that. During a session it is a small oval beside the clock.
+  orange from 20%, red under that. During a session it is a small oval beside the activity.
 - **The AI tab** has every limit with the time until it resets, the prepaid balance of accounts like
   DeepSeek, and 9router's own cost estimate (not a bill). There you also choose what the pill shows
   (nothing, the lowest of all, or one account).
@@ -116,8 +116,8 @@ KaizeNotch can open by itself when you sign in to Windows. It never switches thi
   open the panel: **Open KaizeNotch when Windows starts?** Choose **Yes** or
   **Not now**. It asks once; your answer is kept in `autostart.json`. If you had already ticked
   **Start at Login** in the tray menu of an earlier version, it does not ask.
-- The **power button** at the top right of the panel (next to ✕) opens the switch **Start with Windows**
-  at any time. It is green when it is on. The tray icon menu has the same switch.
+- **⋯ → Start with Windows** at the bottom of the panel shows whether it is on, and opens the switch
+  at any time. The tray icon menu has the same switch.
 - What it does: it adds one value, `KaizeNotch`, to your own `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`,
   with the full path to the program in quotes. No administrator rights are needed and other users of the
   computer are not affected. Windows' own **Settings → Apps → Startup** and Task Manager's **Startup apps** list it and can
@@ -166,7 +166,7 @@ hours, of where GitHub's "latest release" points. Nothing about you is sent.
 
 ## Sharing (off until you turn it on)
 
-**Share** at the bottom of the panel (or the tray icon → **Share My Report on the Web…**) gives you a private link like
+**⋯ → Share** at the bottom of the panel (or the tray icon → **Share My Report on the Web…**) gives you a private link like
 `https://…cloudfront.net/r/AbC123xyz789` that you can open on your phone or send to a friend.
 
 - No account, no password. The app gets a random link and a secret; the secret is kept in
@@ -231,7 +231,7 @@ MIT
 
 ## People (optional account)
 
-**People** at the bottom of the panel opens a log in form. An account is optional: everything else
+**⋯ → People** at the bottom of the panel opens a log in form. An account is optional: everything else
 works the same without one.
 
 - **Sign up** with a username (3 to 20 letters, digits or `_`), an email and a password. A code is
@@ -262,7 +262,7 @@ works the same without one.
   to type your own message (60 characters) and **Upload voice…** appear under their name. Pick any
   sound file (MP3, WAV, M4A); the first 5 seconds are used, and it plays on their computer when the
   nudge arrives. Only the one you nudge sees the message or hears the voice. The app turns the file
-  into a plain short WAV on your computer before sending it. **×** removes your voice from the
+  into a plain short WAV on your computer before sending it. **Delete voice** removes your voice from the
   service; logging out keeps it there, deleting your account removes it.
 - **Account** on the People tab has **Log out** (it takes you off the list and makes this computer
   forget the account) and **Delete…** (removes the account for good).
