@@ -176,7 +176,8 @@ hours, of where GitHub's "latest release" points. Nothing about you is sent.
 - It uploads when something changed; a tick shows on the open page within about 10 to 20 seconds, by itself.
 - **Live:** the page also shows what you are doing right now ("Recite Quran · 12:40 left") within about
   5 seconds of starting. Turn that off with the **Live** switch in the share box if you only want totals.
-- **Stop Sharing** deletes the copy from the server and the link stops working.
+- **Stop Sharing** deletes the copy from the server and the link stops working. Without internet the panel says
+  **Still online** and KaizeNotch keeps trying, also after a restart, until the server confirms it.
 
 ## Build from source
 
