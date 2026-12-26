@@ -1,776 +1,287 @@
-/* KaizeNotch: one dark pill at the top of the screen that opens into a panel.
-   The window itself is transparent; everything visible is #notch. */
+/* KaizeNotch: a small dark pill at the top of the screen that opens into a panel.
+   The window itself is transparent; everything visible is #notch. One definition per thing: change a
+   size, a colour or a distance here in the tokens and it changes everywhere. */
+
+/* ---------- tokens ---------- */
 :root {
-  --bg: rgba(14, 15, 19, 0.94);
-  --line: rgba(255, 255, 255, 0.09);
-  --tile: rgba(255, 255, 255, 0.06);
-  --tile-hover: rgba(255, 255, 255, 0.11);
+  /* colour */
+  --bg: rgb(21, 22, 25);
   --text: #f4f5f7;
-  --muted: rgba(244, 245, 247, 0.58);
-  --green: #3fba50;
-  --orange: #f0873d;
-  --red: #ff544d;
-  --blue: #59a6ff;
-  --radius: 20px;
-  font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --muted: #b9bdc7;                          /* second-line text */
+  --fill: rgba(255, 255, 255, .09);          /* tiles, fields, quiet buttons */
+  --fill-hover: rgba(255, 255, 255, .16);
+  --line: rgba(255, 255, 255, .14);
+  --green: #3fba50; --orange: #f0873d; --red: #ff544d; --blue: #59a6ff; --gold: #e0a526; --grey: #b8c4db;
+  --delete: #c2262b;                         /* white text on it */
+  --dark: #0b0d10;                           /* text on the bright buttons */
+  --bad: #ff9d96; --good: #7fdc8c;           /* red and green as text */
+  /* text: three sizes */
+  --small: 11px; --body: 12px; --title: 13px;
+  /* corners: field, tile, shape, round */
+  --r1: 7px; --r2: 10px; --r3: 16px; --full: 999px;
+  /* distance */
+  --s1: 4px; --s2: 6px; --s3: 8px; --s4: 12px;
+  /* motion: one quick fade for buttons, one spring for the shape */
+  --quick: .14s ease;
+  --morph: cubic-bezier(.3, 1.12, .4, 1);
+  font: var(--body)/1.35 "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   color-scheme: dark;
 }
-* { box-sizing: border-box; }
-html, body {
-  margin: 0; padding: 0; background: transparent; overflow: hidden;
-  user-select: none; -webkit-user-select: none; cursor: default;
-}
-button, input, select { font: inherit; color: inherit; }
-
-/* The shape. The window is a little larger than it and transparent, so the shape can grow, settle
-   and cast a shadow. app.js sets --w / --h while the panel is open; without them it is the pill. */
-#notch {
-  position: absolute; top: 0; left: 50%; transform: translateX(-50%);
-  width: var(--w, 220px); height: var(--h, 40px);
-  color: var(--text);
-}
-#body { position: absolute; inset: 0; overflow: hidden; border-radius: 20px; }
-#notch.collapsed #panel { display: none; }
-
-/* ---- the pill ---- */
-#pill {
-  position: absolute; top: 0; left: 50%; width: var(--pw, 220px); margin-left: calc(var(--pw, 220px) / -2);
-  height: 40px; display: flex; align-items: center; justify-content: center; gap: 8px;
-  padding: 0 14px; font-size: 13px; font-weight: 600; white-space: nowrap;
-}
-#pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; }
-#pill .dot.idle { background: var(--muted); }
-#pill .clock { font-variant-numeric: tabular-nums; }
-#pill .muted { color: var(--muted); font-weight: 500; }
-#pill.soon .clock { color: #ffb873; }
-#pill.final .clock { color: #ff8c85; }
-#pill .name { overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
-
-/* ---- the panel ---- */
-#panel { position: absolute; top: 0; left: 50%; margin-left: -280px; width: 560px; padding: 12px 14px 12px; display: flex; flex-direction: column; gap: 10px; }
-/* more activities than the screen has room for: the panel scrolls inside the window */
-#panel { max-height: 100%; overflow-y: auto; scrollbar-width: none; }
-#panel > * { flex: none; }
-
-.status {
-  display: flex; align-items: center; gap: 10px;
-  background: var(--tile); border-radius: 14px; padding: 8px 10px 8px 12px;
-}
-.status .label { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.status .label small { color: var(--muted); font-weight: 500; }
-.status .clock { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.status.soon .clock { color: #ffb873; }
-.status.final .clock { color: #ff8c85; }
-.status.rest .clock { color: var(--blue); }
-.round {
-  width: 30px; height: 30px; border-radius: 50%; border: 0; background: var(--tile-hover);
-  display: grid; place-items: center; cursor: pointer; transition: transform .12s, background .12s;
-}
-.round:hover { background: rgba(255,255,255,.18); transform: scale(1.06); }
-.round svg { width: 14px; height: 14px; }
-
-.toprow { display: flex; align-items: center; gap: 6px; }
-.grip { flex: none; color: var(--muted); cursor: grab; font-size: 14px; line-height: 1; padding: 4px 2px; border-radius: 6px; }
-.grip:hover { color: var(--text); background: var(--tile); }
-.grip:active { cursor: grabbing; }
-#pill { cursor: grab; }
-.toprow .tabs { flex: 1; min-width: 0; }
-.quit { flex: none; width: 24px; height: 24px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; padding: 0; }
-.quit:hover { background: var(--red); color: #fff; }
-.quit svg { width: 11px; height: 11px; }
-.quitbtn { background: var(--red) !important; color: #fff !important; }
-.tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
-.tabs::-webkit-scrollbar { display: none; }
-.tab {
-  flex: none; display: flex; align-items: center; gap: 6px;
-  border: 0; border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 600;
-  background: transparent; color: var(--muted); cursor: pointer;
-}
-.tab .swatch { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
-.tab:hover { color: var(--text); background: var(--tile); }
-.tab.on { color: var(--text); background: color-mix(in srgb, var(--c) 28%, transparent); }
-.tab.add { color: var(--muted); padding: 5px 9px; }
-
-.grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-.tile {
-  position: relative; text-align: left; border: 0; border-radius: 14px; padding: 10px 10px 9px;
-  background: var(--tile); cursor: pointer; min-height: 64px;
-  display: flex; flex-direction: column; justify-content: space-between; gap: 4px;
-  transition: background .15s, transform .15s, box-shadow .15s;
-}
-.tile:hover { background: var(--tile-hover); transform: translateY(-1px); box-shadow: 0 0 0 1px color-mix(in srgb, var(--c) 45%, transparent), 0 6px 18px color-mix(in srgb, var(--c) 22%, transparent); }
-.tile:active { transform: scale(.97); }
-.tile .name { font-size: 13px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; hyphens: auto; }
-.tile .meta { font-size: 11px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
-.tile .bar { height: 3px; border-radius: 2px; background: rgba(255,255,255,.08); overflow: hidden; }
-.tile .bar i { display: block; height: 100%; background: var(--c); border-radius: 2px; }
-.tile.running { box-shadow: 0 0 0 1.5px var(--c); }
-.tile .corner { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; }
-.tile .corner button { opacity: 0; transition: opacity .15s; }
-.tile:hover .corner button { opacity: 1; }
-.tile .meta .ok { color: var(--green); font-weight: 700; }
-.tile .corner button {
-  width: 22px; height: 22px; border: 0; border-radius: 50%; background: #2a2c33;
-  display: grid; place-items: center; cursor: pointer; padding: 0;
-}
-.tile .corner button:hover { background: #3a3d46; }
-.tile .corner button.done { background: var(--green); }
-.tile .corner svg { width: 11px; height: 11px; }
-.tile.add { align-items: center; justify-content: center; color: var(--muted); font-size: 22px; border: 1px dashed var(--line); background: transparent; }
-.tile.add:hover { color: var(--text); box-shadow: none; }
-
-.form { display: grid; gap: 8px; background: var(--tile); border-radius: 14px; padding: 10px 12px; }
-.form .row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
-.form .row > span:first-child { width: 64px; color: var(--muted); flex: none; }
-.form input[type=text], .form select {
-  flex: 1; min-width: 0; background: rgba(0,0,0,.35); border: 1px solid var(--line); border-radius: 8px;
-  padding: 5px 8px; outline: none; user-select: text; -webkit-user-select: text;
-}
-.form input:focus, .form select:focus { border-color: var(--blue); }
-.step { display: flex; align-items: center; gap: 6px; }
-.step b { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
-.step button, .pillbtn {
-  border: 0; border-radius: 999px; background: rgba(255,255,255,.1); padding: 4px 10px; cursor: pointer; font-size: 12px; font-weight: 600;
-}
-.step button:hover, .pillbtn:hover { background: rgba(255,255,255,.2); }
-.pillbtn.primary { background: var(--green); color: #07130a; }
-.pillbtn.danger { background: transparent; color: #ff8c85; }
-.form .actions { display: flex; gap: 6px; justify-content: flex-end; }
-.form .problem { color: #ff8c85; font-size: 11px; }
-.toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; }
-
-.choices { display: flex; flex-wrap: wrap; gap: 6px; }
-.choices button {
-  border: 0; border-radius: 999px; padding: 6px 12px; cursor: pointer; font-size: 12px; font-weight: 600;
-  background: color-mix(in srgb, var(--c) 22%, transparent);
-}
-.choices button:hover { background: color-mix(in srgb, var(--c) 40%, transparent); }
-.choices button.done { opacity: .55; }
-.choices button.done::before { content: "✓ "; }
-
-.foot { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); }
-.foot button { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px 4px; font-size: 11px; }
-.foot button:hover { color: var(--text); }
-.foot .update { color: var(--green); font-weight: 600; }
-.foot .links { display: flex; gap: 8px; align-items: center; }
-.foot .live { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--green); margin-right: 5px; }
-.form .row > span:nth-child(2) { line-height: 1.35; }
-.flash { color: var(--green); font-weight: 600; }
-
-
-
-/* ================= Motion: the same lively feel as the Mac notch =================
-   spring  = overshoots a little and settles (hover lifts, pops)
-   smooth  = fast start, soft landing (things arriving)
-   Entry animations run only when app.js adds .enter / .opening / .pop, never on a plain redraw. */
-:root {
-  --spring: cubic-bezier(.34, 1.56, .64, 1);
-  --smooth: cubic-bezier(.22, 1, .36, 1);
-}
-
-/* glassy body with a light top edge */
-#body {
-  background: linear-gradient(180deg, rgba(30, 32, 40, .96), rgba(11, 12, 16, .96));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09), inset 0 0 0 1px rgba(255, 255, 255, .07);
-}
-
-/* --- the pill breathes --- */
-#pill { overflow: hidden; }
-#pill .dot { position: relative; }
-#pill .dot.idle { animation: breathe 3.2s ease-in-out infinite; }
-#pill .dot.live::after {            /* a ring that grows and fades from the running dot */
-  content: ""; position: absolute; inset: 0; border-radius: 50%; background: inherit;
-  animation: ring 1.6s ease-out infinite;
-}
-#pill.paused .dot.live::after { animation: none; opacity: 0; }
-#pill .sheen {                      /* a soft light that sweeps across while a session runs */
-  position: absolute; top: 0; bottom: 0; left: 0; width: 45%; pointer-events: none;
-  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, .13), transparent);
-  transform: translateX(-120%); animation: sweep 3.2s ease-in-out infinite;
-}
-#pill.paused .sheen { animation: none; }
-#pill .clock, .status .clock { transition: color .6s ease, text-shadow .6s ease; }
-@keyframes breathe { 0%, 100% { opacity: .45; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.15); } }
-@keyframes ring { 0% { transform: scale(1); opacity: .7; } 100% { transform: scale(2.8); opacity: 0; } }
-@keyframes sweep { 0% { transform: translateX(-120%); } 55%, 100% { transform: translateX(340%); } }
-
-/* the last minute breathes red; the last ten seconds beat faster */
-#pill.final .clock, .status.final .clock { animation: beat 1.4s ease-in-out infinite; display: inline-block; }
-#pill.final.last10 .clock, .status.final.last10 .clock { animation-duration: .7s; }
-@keyframes beat { 0%, 100% { transform: scale(1); text-shadow: 0 0 0 rgba(255, 84, 77, 0); } 50% { transform: scale(1.05); text-shadow: 0 0 10px rgba(255, 84, 77, .75); } }
-
-/* --- tiles: drop in one after another, lift on hover, squish on press, a spotlight under the mouse --- */
-.tile { transition: transform .32s var(--spring), box-shadow .3s ease, background .2s ease; isolation: isolate; overflow: hidden; }
-.tile::before {
-  content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
-  background: radial-gradient(circle 110px at var(--mx, 50%) var(--my, 50%), color-mix(in srgb, var(--c) 50%, transparent), transparent 70%);
-  opacity: 0; transition: opacity .25s ease;
-}
-.tile:hover::before { opacity: 1; }
-.tile:hover { transform: translateY(-2px) scale(1.045); box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--c) 80%, transparent), 0 8px 22px color-mix(in srgb, var(--c) 35%, transparent); }
-.tile:active { transform: scale(.95); transition-duration: .12s; }
-.tile.add::before { display: none; }
-.tile.add:hover { transform: scale(1.03); }
-.tile.running { animation: running-glow 2.4s ease-in-out infinite; }
-@keyframes running-glow { 0%, 100% { box-shadow: 0 0 0 1.5px var(--c), 0 0 0 color-mix(in srgb, var(--c) 0%, transparent); } 50% { box-shadow: 0 0 0 1.5px var(--c), 0 0 18px color-mix(in srgb, var(--c) 55%, transparent); } }
-.grid.enter .tile { animation: tile-in .46s var(--spring) backwards; animation-delay: calc(var(--i, 0) * 38ms + 60ms); }
-.grid.enter .bar i { animation: bar-in .7s var(--smooth) backwards; animation-delay: calc(var(--i, 0) * 38ms + 220ms); transform-origin: 0 50%; }
-@keyframes tile-in { 0% { opacity: 0; transform: translateY(-10px) scale(.94); } 100% { opacity: 1; transform: none; } }
-@keyframes bar-in { 0% { transform: scaleX(0); } 100% { transform: none; } }
-
-/* the small ✓ and pencil pop in with the hover */
-.tile .corner button { transform: scale(.3); transition: opacity .18s ease, transform .3s var(--spring), background .15s; }
-.tile:hover .corner button { transform: none; }
-.tile .corner button:hover { transform: scale(1.18); box-shadow: 0 0 10px color-mix(in srgb, var(--c) 70%, transparent); }
-.tile .corner button:active { transform: scale(.85); }
-
-/* --- every button: grows on hover, squishes on press, springs back --- */
-.round, .pillbtn, .step button, .choices button, .tab, .quit, .foot button, .grip {
-  transition: transform .28s var(--spring), background .18s ease, color .18s ease, box-shadow .25s ease;
-}
-.round:hover { transform: scale(1.12); box-shadow: 0 0 12px rgba(255, 255, 255, .28); }
-.round:active, .pillbtn:active, .step button:active, .choices button:active, .tab:active, .quit:active { transform: scale(.88); transition-duration: .1s; }
-.pillbtn:hover, .step button:hover { transform: scale(1.06); }
-.pillbtn.primary:hover { box-shadow: 0 0 14px rgba(63, 186, 80, .55); }
-.quitbtn:hover { box-shadow: 0 0 14px rgba(255, 84, 77, .6) !important; }
-.choices button:hover { transform: translateY(-1px) scale(1.06); box-shadow: 0 4px 14px color-mix(in srgb, var(--c) 40%, transparent); }
-.tab:hover { transform: scale(1.05); }
-.tab.on { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 45%, transparent); }
-.tab.on .swatch { animation: swatch-pop .4s var(--spring); box-shadow: 0 0 8px var(--c); }
-.quit:hover { transform: scale(1.15) rotate(90deg); }
-@keyframes swatch-pop { 0% { transform: scale(.4); } 100% { transform: none; } }
-
-/* --- things that arrive: forms, the status row, the choices, the flash --- */
-.form.enter, .status.enter { animation: drop-in .36s var(--spring) backwards; transform-origin: 50% 0; }
-.form.enter .choices button { animation: tile-in .4s var(--spring) backwards; animation-delay: calc(var(--i, 0) * 40ms + 80ms); }
-@keyframes drop-in { 0% { opacity: 0; transform: translateY(-8px) scale(.97); } 100% { opacity: 1; transform: none; } }
-.flash { display: inline-block; animation: flash-pop .5s var(--spring) both; }
-@keyframes flash-pop { 0% { opacity: 0; transform: scale(.6); } 100% { opacity: 1; transform: none; } }
-.foot .live { animation: breathe 2.6s ease-in-out infinite; }
-.form input[type=text], .form select { transition: border-color .2s ease, box-shadow .2s ease; }
-.form input[type=text]:focus, .form select:focus { box-shadow: 0 0 0 3px rgba(89, 166, 255, .22); }
-
-/* ================= Detail: pictures, rings, depth =================
-   Each tile has its category's picture inside a ring that fills with today's progress.
-   Surfaces have a light top edge and a soft gradient so they read as raised, not flat. */
-@property --p { syntax: "<number>"; inherits: true; initial-value: 0; }
-
-/* --- the progress ring (tiles, the status row, the add tile) --- */
-.ring {
-  --size: 30px; --thick: 2.5px;
-  flex: none; width: var(--size); height: var(--size); border-radius: 50%; position: relative;
-  display: grid; place-items: center;
-  background: conic-gradient(var(--c) calc(var(--p) * 1%), rgba(255, 255, 255, .1) 0);
-  transition: --p .6s var(--smooth);
-}
-.ring .ico {
-  width: calc(var(--size) - 2 * var(--thick)); height: calc(var(--size) - 2 * var(--thick)); border-radius: 50%;
-  display: grid; place-items: center;
-  background: color-mix(in srgb, var(--c) 20%, #181a21);
-  color: color-mix(in srgb, var(--c) 70%, #fff);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1);
-}
-.ring svg { width: 14px; height: 14px; }
-.ring.big { --size: 40px; --thick: 3px; }
-.ring.big svg { width: 18px; height: 18px; }
-
-/* --- tiles --- */
-.grid { gap: 8px; }
-.tile {
-  min-height: 86px; padding: 10px 10px 9px; gap: 6px; justify-content: flex-start;
-  background: linear-gradient(180deg, rgba(255, 255, 255, .085), rgba(255, 255, 255, .035));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), inset 0 0 0 1px rgba(255, 255, 255, .045);
-}
-.tile .name { margin-top: auto; font-size: 13px; letter-spacing: -.01em; }
-.tile .meta { font-size: 10.5px; gap: 5px; flex-wrap: wrap; row-gap: 0; font-variant-numeric: tabular-nums; }
-.tile .meta i { width: 2.5px; height: 2.5px; border-radius: 50%; background: currentColor; opacity: .6; flex: none; }
-.tile .corner { top: 7px; right: 7px; }
-.tile .corner button { background: rgba(20, 22, 28, .92); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1); }
-/* a habit that is done today: tinted, its ring full, a tick inside */
-.tile.done { background: linear-gradient(180deg, color-mix(in srgb, var(--c) 20%, transparent), color-mix(in srgb, var(--c) 7%, transparent)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1), inset 0 0 0 1px color-mix(in srgb, var(--c) 30%, transparent); }
-.tile.done .ring .ico { background: var(--c); color: #fff; }
-.tile.done .ring svg { width: 13px; height: 13px; }
-.tile.done .meta { color: color-mix(in srgb, var(--c) 45%, #fff); }
-.tile.running { background: linear-gradient(180deg, color-mix(in srgb, var(--c) 26%, transparent), color-mix(in srgb, var(--c) 9%, transparent)); }
-.tile.running .ring .ico { animation: breathe-soft 2.4s ease-in-out infinite; }
-@keyframes breathe-soft { 0%, 100% { transform: none; } 50% { transform: scale(.9); } }
-.tile:hover .ring .ico { color: #fff; }
-.grid.enter .ring { animation: ring-fill .9s var(--smooth) backwards; animation-delay: calc(var(--i, 0) * 38ms + 200ms); }
-@keyframes ring-fill { from { --p: 0; } }
-/* the add tile: a dashed ring with a plus */
-.tile.add { flex-direction: column; gap: 7px; font-size: inherit; min-height: 86px; border-color: rgba(255, 255, 255, .13); box-shadow: none; }
-.tile.add .ring { background: none; border: 1.5px dashed rgba(255, 255, 255, .28); color: var(--muted); transition: transform .3s var(--spring), border-color .2s, color .2s; }
-.tile.add .meta { font-size: 10.5px; }
-.tile.add:hover { background: rgba(255, 255, 255, .05); }
-.tile.add:hover .ring { transform: rotate(90deg); border-color: rgba(255, 255, 255, .6); color: var(--text); }
-
-/* --- tabs: one track, the chosen tab raised, each with its picture --- */
-.tabs { gap: 2px; padding: 3px; border-radius: 999px; background: rgba(0, 0, 0, .28); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .05); }
-.tab { padding: 4px 10px 4px 8px; gap: 5px; }
-.tab .swatch { width: 13px; height: 13px; border-radius: 0; background: none; color: color-mix(in srgb, var(--c) 75%, #fff); display: grid; place-items: center; opacity: .75; }
-.tab .swatch svg { width: 13px; height: 13px; }
-.tab.on { background: linear-gradient(180deg, color-mix(in srgb, var(--c) 42%, transparent), color-mix(in srgb, var(--c) 24%, transparent)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), inset 0 0 0 1px color-mix(in srgb, var(--c) 50%, transparent), 0 2px 8px rgba(0, 0, 0, .3); }
-.tab.on .swatch { opacity: 1; color: #fff; box-shadow: none; filter: drop-shadow(0 0 4px var(--c)); }
-.tab.add { padding: 4px 8px; }
-.tab.add svg { width: 11px; height: 11px; }
-.tab [data-act=rmcat] { margin-left: 2px; width: 15px; height: 15px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; line-height: 1; background: rgba(0, 0, 0, .25); }
-.tab [data-act=rmcat]:hover { background: var(--red); color: #fff; }
-.grip { letter-spacing: -1px; opacity: .7; }
-.quit { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); background: rgba(255, 255, 255, .04); }
-
-/* --- the running session: tinted by its category, the ring is the time gone --- */
-.status {
-  gap: 12px; padding: 9px 10px 9px 10px; border-radius: 16px;
-  background: linear-gradient(100deg, color-mix(in srgb, var(--c) 30%, transparent), color-mix(in srgb, var(--c) 6%, rgba(255, 255, 255, .05)) 70%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1), inset 0 0 0 1px color-mix(in srgb, var(--c) 32%, transparent);
-}
-.status .ring { transition: --p 1s linear; }
-.status .label { line-height: 1.35; }
-.status .label small { font-size: 11px; }
-.status .clock { font-size: 24px; letter-spacing: -.02em; }
-.status.soon { --c: var(--orange) !important; }
-.status.final { --c: var(--red) !important; }
-.round { width: 32px; height: 32px; background: rgba(255, 255, 255, .12); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12); }
-
-/* --- the pill: a hair-thin line along the bottom shows how far the session is --- */
-#pill .prog { position: absolute; left: 0; bottom: 0; height: 2px; width: calc(var(--p) * 1%); background: var(--c, var(--green)); border-radius: 0 2px 2px 0; opacity: .9; transition: width 1s linear; pointer-events: none; }
-#pill.soon .prog { background: var(--orange); }
-#pill.final .prog { background: var(--red); }
-#pill .name { letter-spacing: -.01em; }
-
-/* --- forms: raised cards with clearer fields --- */
-.form { gap: 9px; padding: 12px; border-radius: 16px; background: linear-gradient(180deg, rgba(255, 255, 255, .075), rgba(255, 255, 255, .035)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), inset 0 0 0 1px rgba(255, 255, 255, .05); }
-.form .row > span:first-child { font-weight: 600; font-size: 11px; letter-spacing: .02em; }
-.form input[type=text], .form select { padding: 6px 9px; border-radius: 9px; background: rgba(0, 0, 0, .4); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .4); }
-.form .actions { padding-top: 2px; }
-.step { gap: 4px; background: rgba(0, 0, 0, .3); border-radius: 999px; padding: 2px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06); }
-.step button { width: 22px; height: 22px; padding: 0; display: grid; place-items: center; font-size: 14px; line-height: 1; }
-.pillbtn { padding: 6px 13px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1); }
-.pillbtn.primary { background: linear-gradient(180deg, #52cf63, #37ad48); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35); }
-.pillbtn.danger { box-shadow: none; }
-.choices button { padding: 7px 13px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1), inset 0 0 0 1px color-mix(in srgb, var(--c) 35%, transparent); }
-input[type=checkbox] { accent-color: var(--green); width: 14px; height: 14px; }
-
-/* --- the footer: set apart by a line, today's total in a chip, small pictures on the links --- */
-.foot { padding-top: 9px; border-top: 1px solid rgba(255, 255, 255, .07); }
-.foot > span:first-child { display: flex; align-items: center; gap: 8px; }
-.foot .chip { font-weight: 600; color: var(--text); background: rgba(255, 255, 255, .08); border-radius: 999px; padding: 3px 9px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08); font-variant-numeric: tabular-nums; }
-.foot .links { gap: 4px; }
-.foot button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 999px; }
-.foot button svg { width: 11px; height: 11px; }
-.foot button:hover { background: rgba(255, 255, 255, .08); }
-.foot .update { background: rgba(63, 186, 80, .14); }
-
-/* ================= The shape moves like the MacBook notch =================
-   Docked (at the top edge of the screen): black, flat on top, hanging from the edge with two small
-   curved "ears", like the notch. Dragged elsewhere: a floating rounded pill.
-   Opening: the shape itself grows from the pill to the panel on a spring while what is inside comes
-   into focus (blur to sharp); closing runs it backwards. Nothing jumps. */
-:root {
-  --morph: cubic-bezier(.3, 1.12, .4, 1);        /* fallback where linear() is not known */
-  --bouncy: cubic-bezier(.34, 1.56, .64, 1);
-}
 @supports (transition-timing-function: linear(0, 1)) {
-  :root {
-    --morph: linear(0, 0.028, 0.099, 0.194, 0.299, 0.407, 0.51, 0.604, 0.688, 0.761, 0.821, 0.871, 0.911, 0.943, 0.967, 0.984, 0.997, 1.005, 1.011, 1.014, 1.015, 1.015, 1.014, 1.013, 1.011, 1.01, 1.008, 1.007, 1.005, 1.004, 1.003, 1.002, 1.002, 1.001, 1.001, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
-    --bouncy: linear(0, 0.045, 0.157, 0.307, 0.471, 0.631, 0.776, 0.896, 0.99, 1.057, 1.1, 1.121, 1.126, 1.119, 1.104, 1.085, 1.064, 1.044, 1.026, 1.011, 1, 0.992, 0.987, 0.984, 0.984, 0.985, 0.987, 0.99, 0.992, 0.995, 0.997, 0.999, 1, 1.001, 1.002, 1.002, 1.002, 1.002, 1.002, 1.001, 1.001, 1.001, 1, 1, 1);
-    --spring: var(--bouncy);
-  }
+  :root { --morph: linear(0, 0.028, 0.099, 0.194, 0.299, 0.407, 0.51, 0.604, 0.688, 0.761, 0.821, 0.871, 0.911, 0.943, 0.967, 0.984, 0.997, 1.005, 1.011, 1.014, 1.015, 1.015, 1.014, 1.013, 1.011, 1.01, 1.008, 1.007, 1.005, 1.004, 1.003, 1.002, 1.002, 1.001, 1.001, 1); }
 }
-#notch { transition: width .75s var(--morph), height .75s var(--morph); }
-#notch.closing { transition-duration: .5s; }
-#body { transition: border-radius .5s var(--smooth), background .4s ease, box-shadow .4s ease; }
-#notch:not(.collapsed) #body { border-radius: 24px; }
-/* a soft shadow under the shape (the window has room for it) */
-#notch::after { content: ""; position: absolute; inset: 6px 10px 0; border-radius: 24px; z-index: -1; box-shadow: 0 8px 18px rgba(0, 0, 0, .45); opacity: .0; transition: opacity .4s ease; pointer-events: none; }
-#notch:not(.collapsed)::after { opacity: 1; }
-
-/* --- docked: part of the screen's top edge --- */
-#notch.docked #body { border-radius: 0 0 18px 18px; background: #000; box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .1), inset 1px 0 0 rgba(255, 255, 255, .06), inset -1px 0 0 rgba(255, 255, 255, .06); }
-#notch.docked:not(.collapsed) #body { border-radius: 0 0 26px 26px; background: linear-gradient(180deg, #000 0, #000 34px, rgba(12, 13, 17, .98)); }
-#notch.docked .ear { position: absolute; top: 0; width: 9px; height: 9px; pointer-events: none; }
-#notch .ear { display: none; }
-#notch.docked .ear { display: block; }
-#notch.docked .ear.l { left: -9px; background: radial-gradient(circle at 0 100%, transparent 8.5px, #000 9px); }
-#notch.docked .ear.r { right: -9px; background: radial-gradient(circle at 100% 100%, transparent 8.5px, #000 9px); }
-/* while it is being dragged it is a floating pill, whatever it was */
-#notch.dragging #body { border-radius: 20px !important; }
-#notch.dragging .ear { display: none !important; }
-
-/* --- the pill leans toward the mouse before it opens, like the notch does --- */
-#notch.collapsed.peek { --w: 238px; --h: 44px; transition-duration: .45s; }
-#notch.collapsed.peek #pill { transform: translateY(2px) scale(1.03); }
-#pill { transition: opacity .28s ease, filter .28s ease, transform .5s var(--morph); }
-#notch:not(.collapsed) #pill { opacity: 0; filter: blur(6px); transform: scale(.9); pointer-events: none; }
-#notch.closing #pill { opacity: 1; filter: none; transform: none; transition-delay: .12s; }
-
-/* --- what is inside comes into focus as the shape opens, and goes soft as it closes --- */
-#notch.opening #panel { animation: panel-in .6s var(--morph) backwards; transform-origin: 50% 0; }
-#notch.closing #panel { animation: panel-out .22s ease-in both; transform-origin: 50% 0; pointer-events: none; }
-@keyframes panel-in { 0% { opacity: 0; filter: blur(10px); transform: scale(.9); } 45% { opacity: 1; } 100% { opacity: 1; filter: none; transform: none; } }
-@keyframes panel-out { to { opacity: 0; filter: blur(8px); transform: scale(.94); } }
-/* opened a second time: the pill waves */
-#notch.pop { animation: wave .7s var(--bouncy); }
-@keyframes wave { 0% { transform: translateX(-50%) scale(1); } 30% { transform: translateX(-50%) scale(1.12); } 100% { transform: translateX(-50%) scale(1); } }
-/* tiles and forms arrive out of a blur too */
-@keyframes tile-in { 0% { opacity: 0; filter: blur(6px); transform: translateY(-12px) scale(.9); } 100% { opacity: 1; filter: none; transform: none; } }
-@keyframes drop-in { 0% { opacity: 0; filter: blur(6px); transform: translateY(-10px) scale(.96); } 100% { opacity: 1; filter: none; transform: none; } }
-.grid.enter .tile { animation-duration: .6s; animation-delay: calc(var(--i, 0) * 45ms + 120ms); }
-.form.enter, .status.enter { animation-duration: .5s; }
-/* the clock digits never jitter while they change */
-.clock { font-feature-settings: "tnum"; }
-
-/* ================= The pill speaks in ovals, like the Mac notch =================
-   The activity (its category's picture and name) sits in a soft tinted oval on the left, the clock in
-   an oval on the right. White while calm, orange near the end, red and beating in the last minute,
-   orange while paused, blue on a break. The pill is wider while it has something to say. */
-#notch.wide { --w: 300px; --pw: 300px; }
-#notch.collapsed.wide.peek { --w: 318px; }
-#pill.busy { justify-content: space-between; padding: 0 9px; gap: 8px; }
-.oval {
-  --t: #fff;
-  position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 5px; min-width: 0;
-  height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap;
-  background: color-mix(in srgb, var(--t) 16%, transparent);
-  box-shadow: inset 0 0 0 .75px color-mix(in srgb, var(--t) 34%, transparent);
-  transition: background .5s ease, box-shadow .5s ease, color .5s ease, transform .35s var(--bouncy);
-}
-.oval .ic { flex: none; width: 12px; height: 12px; display: grid; place-items: center; color: color-mix(in srgb, var(--t) 75%, #fff); }
-.oval .ic svg { width: 12px; height: 12px; }
-.oval .name { overflow: hidden; text-overflow: ellipsis; max-width: none; }
-.oval.subj { flex: 0 1 auto; }
-.oval.time, .oval.say { flex: none; }
-.oval.solo { margin: 0 auto; max-width: 100%; }
-.oval.say { color: color-mix(in srgb, var(--t) 70%, #fff); }
-.oval.quiet { height: 22px; padding: 0 8px; font-weight: 500; color: var(--muted); background: rgba(255, 255, 255, .07); box-shadow: inset 0 0 0 .75px rgba(255, 255, 255, .1); }
-.oval.time .clock { font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace; font-size: 12.5px; letter-spacing: .01em; }
-/* the clock's oval follows the session: orange near the end, red in the last minute, blue on a break */
-#pill.soon .oval.time { --t: var(--orange); }
-#pill.final .oval.time { --t: var(--red); animation: oval-beat 1.4s ease-in-out infinite; }
-#pill.final.last10 .oval.time { animation-duration: .7s; }
-#pill.rest .oval.time { --t: var(--blue); }
-#pill.rest .oval.time .clock { color: #9cc9ff; }
-#pill.paused .oval.time { --t: var(--orange); }
-#pill.paused .oval.time .clock { color: #ffb873; }
-#pill.final .clock { animation: none; }                      /* the oval beats, not the digits inside it */
-@keyframes oval-beat { 0%, 100% { transform: scale(1); filter: none; } 50% { transform: scale(1.06); filter: drop-shadow(0 0 6px rgba(255, 84, 77, .7)); } }
-/* the picture in the activity's oval breathes while the session runs, and rests while it is paused */
-#pill.busy:not(.paused) .oval.subj .ic { animation: ic-breathe 2.4s ease-in-out infinite; }
-@keyframes ic-breathe { 0%, 100% { transform: scale(1); opacity: .85; } 50% { transform: scale(1.18); opacity: 1; } }
-/* when the pill changes what it says, the ovals spring in from their own sides */
-#pill.swap .oval.subj { animation: oval-in-left .5s var(--bouncy) backwards; }
-#pill.swap .oval.time, #pill.swap .oval.say { animation: oval-in-right .5s var(--bouncy) backwards; animation-delay: .06s; }
-@keyframes oval-in-left { 0% { opacity: 0; transform: translateX(-14px) scale(.8); filter: blur(4px); } 100% { opacity: 1; transform: none; filter: none; } }
-@keyframes oval-in-right { 0% { opacity: 0; transform: translateX(14px) scale(.8); filter: blur(4px); } 100% { opacity: 1; transform: none; filter: none; } }
-/* hovering the pill: the ovals lean apart a little, as if making room */
-#notch.collapsed.peek #pill.busy .oval.subj { transform: translateX(-2px); }
-#notch.collapsed.peek #pill.busy .oval.time, #notch.collapsed.peek #pill.busy .oval.say { transform: translateX(2px); }
-/* the same oval for the clock in the open panel */
-.status .clock { padding: 3px 12px; border-radius: 999px; background: rgba(255, 255, 255, .1); box-shadow: inset 0 0 0 .75px rgba(255, 255, 255, .18); font-size: 20px; }
-.status.soon .clock { background: color-mix(in srgb, var(--orange) 18%, transparent); box-shadow: inset 0 0 0 .75px color-mix(in srgb, var(--orange) 40%, transparent); }
-.status.final .clock { background: color-mix(in srgb, var(--red) 20%, transparent); box-shadow: inset 0 0 0 .75px color-mix(in srgb, var(--red) 45%, transparent); }
-.status.rest .clock { background: color-mix(in srgb, var(--blue) 18%, transparent); box-shadow: inset 0 0 0 .75px color-mix(in srgb, var(--blue) 40%, transparent); }
-
-/* ---- small repairs ---- */
-/* the progress line moves by transform, not width: no layout work while a session runs */
-#pill .prog { width: 100%; transform: scaleX(calc(var(--p) / 100)); transform-origin: 0 50%; transition: transform 1s linear; border-radius: 0; }
-/* keyboard: show where the focus is, and show a tile's small buttons when the focus is inside it */
+* { box-sizing: border-box; }
+html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default; }
+button, input, select { font: inherit; color: inherit; }
+button { border: 0; padding: 0; background: none; cursor: pointer; }
+button[disabled], input[disabled] { opacity: .55; pointer-events: none; }
+svg { display: block; width: 13px; height: 13px; flex: none; }
+b { font-weight: 600; color: var(--text); }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-.tile:focus-visible { outline-offset: -2px; }
-.tile:focus-within .corner button { opacity: 1; transform: none; }
-/* a long message in the pill ends in "…" instead of running off both sides */
-#pill .flash { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-#panel::-webkit-scrollbar { display: none; }
 
-/* ================= Transparent: smoky glass =================
-   The desktop shows through the pill and the panel (tray menu > Transparent turns it off). Windows
-   cannot blur what is behind a shape like this one, so the tint stays dark enough to read on, text
-   gets a soft shadow, the muted text is a little brighter, and a bright rim marks the edge. */
-#notch.glass { --muted: rgba(244, 245, 247, .74); text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
-#notch.glass #body {
-  background: linear-gradient(180deg, rgba(20, 22, 30, .6), rgba(10, 11, 16, .56));
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .16), inset 0 1px 0 rgba(255, 255, 255, .22);
-}
-/* the open panel holds small text, so it is darker than the pill: still see-through, but readable on a bright window */
-#notch.glass:not(.collapsed) #body { background: linear-gradient(180deg, rgba(18, 20, 27, .86), rgba(10, 11, 16, .82)); }
-#notch.glass.docked #body {
-  background: rgba(8, 9, 13, .62);
-  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .2), inset 1px 0 0 rgba(255, 255, 255, .12), inset -1px 0 0 rgba(255, 255, 255, .12);
-}
-#notch.glass.docked:not(.collapsed) #body { background: linear-gradient(180deg, rgba(8, 9, 13, .86), rgba(12, 13, 18, .82)); }
-/* the ears are see-through to the same degree, so the shape reads as one piece of glass */
-#notch.glass.docked .ear.l { background: radial-gradient(circle at 0 100%, transparent 8.5px, rgba(8, 9, 13, .62) 9px); }
-#notch.glass.docked .ear.r { background: radial-gradient(circle at 100% 100%, transparent 8.5px, rgba(8, 9, 13, .62) 9px); }
-#notch.glass.docked:not(.collapsed) .ear.l { background: radial-gradient(circle at 0 100%, transparent 8.5px, rgba(8, 9, 13, .86) 9px); }
-#notch.glass.docked:not(.collapsed) .ear.r { background: radial-gradient(circle at 100% 100%, transparent 8.5px, rgba(8, 9, 13, .86) 9px); }
-/* a shadow under glass would show through it as a dark band: glass has none */
-#notch.glass::after { display: none; }
-#notch.glass .ear { transition: background .4s ease; }
-/* the pieces inside keep enough of their own tint to stay readable on a bright window */
-#notch.glass .tile { background: linear-gradient(180deg, rgba(255, 255, 255, .13), rgba(255, 255, 255, .07)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), inset 0 0 0 1px rgba(255, 255, 255, .08); }
-#notch.glass .tile.done { background: linear-gradient(180deg, color-mix(in srgb, var(--c) 30%, transparent), color-mix(in srgb, var(--c) 14%, transparent)); }
-#notch.glass .tile.running { background: linear-gradient(180deg, color-mix(in srgb, var(--c) 36%, transparent), color-mix(in srgb, var(--c) 16%, transparent)); }
-#notch.glass .tile.add { background: transparent; box-shadow: none; }
-#notch.glass .tabs { background: rgba(0, 0, 0, .34); }
-#notch.glass .form { background: linear-gradient(180deg, rgba(30, 32, 42, .7), rgba(18, 19, 26, .66)); }
-#notch.glass .oval { background: color-mix(in srgb, var(--t) 22%, rgba(0, 0, 0, .25)); }
-#notch.glass .oval.quiet { background: rgba(0, 0, 0, .28); color: rgba(244, 245, 247, .8); }
-#notch.glass .foot .chip { background: rgba(255, 255, 255, .13); }
-#notch.glass .foot { border-top-color: rgba(255, 255, 255, .12); }
-#notch.glass button, #notch.glass input, #notch.glass select { text-shadow: inherit; }
+/* ---------- the shape ----------
+   app.js sets --pw (the closed pill is as wide as what it says) and --w / --h while the panel is open.
+   Docked at the screen's top edge it is flat on top and hangs from the edge with two small ears;
+   dragged elsewhere it floats. */
+#notch { position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: var(--w, var(--pw, 200px)); height: var(--h, 36px); color: var(--text); transition: width .6s var(--morph), height .6s var(--morph); }
+#notch.closing { transition-duration: .45s; }
+#body { position: absolute; inset: 0; overflow: hidden; border-radius: var(--shape); background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); transform-origin: 50% 50%; transition: border-radius .4s ease; }
+#notch { --shape: 18px; }
+#notch:not(.collapsed) { --shape: var(--r3); }
+#notch.docked { --shape: 0 0 12px 12px; }
+#notch.docked:not(.collapsed) { --shape: 0 0 var(--r3) var(--r3); }
+#notch.docked #body { box-shadow: inset 0 -1px 0 var(--line), inset 1px 0 0 rgba(255, 255, 255, .06), inset -1px 0 0 rgba(255, 255, 255, .06); }
+.ear { display: none; position: absolute; top: 0; width: 8px; height: 8px; pointer-events: none; }
+.docked > .ear { display: block; }
+.ear.l { left: -8px; background: radial-gradient(circle at 0 100%, transparent 7.5px, var(--bg) 8px); }
+.ear.r { right: -8px; background: radial-gradient(circle at 100% 100%, transparent 7.5px, var(--bg) 8px); }
+/* Transparent (tray menu): the desktop shows through a little. Windows cannot blur what is behind a
+   shape like this, so the tint stays dark enough to read every text on, over a white window too. */
+#notch.glass { --bg: rgba(21, 22, 25, .86); }
+#notch.glass:not(.collapsed) { --bg: rgba(21, 22, 25, .93); }
 
-/* ================= Every activity in its own colour =================
-   As in StudyNotch: --c on a tile is the activity's own colour (hashed from its name), so a tab is a
-   row of different colours, not one. The colour washes the tile, fills its ring and picture, edges it,
-   and brightens on hover; the picture's shape still says which category it belongs to. */
-.tile {
-  background: linear-gradient(160deg, color-mix(in srgb, var(--c) 26%, transparent), color-mix(in srgb, var(--c) 9%, transparent) 70%);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--c) 30%, rgba(255, 255, 255, .12)), inset 0 0 0 1px color-mix(in srgb, var(--c) 26%, transparent);
-}
-.tile .name { color: color-mix(in srgb, var(--c) 18%, #fff); }
-.tile .meta { color: color-mix(in srgb, var(--c) 45%, rgba(255, 255, 255, .75)); }
-.tile .ring .ico { background: color-mix(in srgb, var(--c) 30%, #15171e); color: var(--c); }
-.tile:hover { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 38%, transparent), color-mix(in srgb, var(--c) 16%, transparent) 70%); }
-.tile .corner button { color: var(--c); }
-.tile .corner button.done { color: #fff; }
-/* done today: the colour fills in; a dark tick reads on the light colour */
-.tile.done { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 46%, transparent), color-mix(in srgb, var(--c) 20%, transparent) 70%); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--c) 50%, rgba(255, 255, 255, .2)), inset 0 0 0 1px color-mix(in srgb, var(--c) 55%, transparent); }
-.tile.done .ring .ico { background: var(--c); color: #10121a; }
-.tile.done .meta { color: color-mix(in srgb, var(--c) 60%, #fff); }
-.tile.running { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 50%, transparent), color-mix(in srgb, var(--c) 22%, transparent) 70%); }
-.tile.add { background: transparent; box-shadow: none; }
-/* the same on glass: a little stronger, so the colour holds over a bright window */
-#notch.glass .tile { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 34%, rgba(0, 0, 0, .2)), color-mix(in srgb, var(--c) 14%, rgba(0, 0, 0, .2)) 70%); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--c) 34%, rgba(255, 255, 255, .14)), inset 0 0 0 1px color-mix(in srgb, var(--c) 30%, transparent); }
-#notch.glass .tile.done { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 52%, rgba(0, 0, 0, .15)), color-mix(in srgb, var(--c) 26%, rgba(0, 0, 0, .15)) 70%); }
-#notch.glass .tile.running { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 56%, rgba(0, 0, 0, .15)), color-mix(in srgb, var(--c) 28%, rgba(0, 0, 0, .15)) 70%); }
-#notch.glass .tile.add { background: transparent; box-shadow: none; }
-/* the choices of an activity carry its colour too */
-.choices button { color: color-mix(in srgb, var(--c) 20%, #fff); }
+/* the glow while an AI request runs, in the provider's colour (--ai). Only its opacity moves. */
+#halo, #rim { position: absolute; inset: 0; pointer-events: none; opacity: 0; border-radius: var(--shape); transition: opacity .6s ease; }
+#halo { box-shadow: 0 0 9px 1px var(--ai, transparent); }
+#rim { box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--ai, transparent) 80%, #fff); }
+/* at the screen's top edge the rim has no top line: the shape still hangs from the edge */
+.docked > #rim { -webkit-mask: linear-gradient(transparent 1px, #000 14px); mask: linear-gradient(transparent 1px, #000 14px); }
+.aiwork > #halo, .aiwork > #rim { opacity: .85; animation: breathe 2.4s ease-in-out .6s infinite; }
+@keyframes breathe { 50% { opacity: .35; } }
 
-/* people who ask their system for less motion get none of it */
+/* held and dragged: a floating pill, lit at its edge. app.js bends it with the movement. */
+#notch#notch.dragging { --shape: 18px; }
+#notch.dragging > .ear { display: none; }
+#notch.dragging #body { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .3); }
+#notch.dragging > #halo, #notch.dragging > #rim { opacity: 0; animation: none; }
+
+/* opening and closing: the shape grows on its spring while what is inside fades */
+#pill { transition: opacity .2s ease, transform .4s var(--morph); }
+#notch:not(.collapsed) #pill { opacity: 0; pointer-events: none; }
+#notch.closing #pill { opacity: 1; transition-delay: .12s; }
+#notch.collapsed #panel { display: none; }
+#notch.opening #panel { animation: panel-in .35s ease-out backwards; transform-origin: 50% 0; }
+#notch.closing #panel { animation: panel-in .18s ease-in reverse both; transform-origin: 50% 0; pointer-events: none; }
+@keyframes panel-in { from { opacity: 0; transform: scale(.96); } }
+/* the mouse is on the pill: it leans toward it a little before it opens */
+#notch.collapsed.peek { --h: 39px; transition-duration: .3s; }
+#notch.collapsed.peek #pill { transform: translateY(1.5px); }
+/* opened a second time, or nudged: the pill waves once */
+#notch.pop { animation: wave .5s ease-out; }
+@keyframes wave { 35% { transform: translateX(-50%) scale(1.06); } }
+
+/* ---------- the row: what is happening on the left, the clock on the right ----------
+   The same small ovals in the closed pill and at the top of the open panel. 12 at both ends, 6 between. */
+#pill { position: absolute; top: 0; left: 50%; width: var(--pw, 200px); margin-left: calc(var(--pw, 200px) / -2); height: 36px; padding: 0 var(--s4); display: flex; align-items: center; justify-content: space-between; gap: 18px; white-space: nowrap; cursor: grab; }
+#pill.measure { width: max-content; max-width: none; }
+.side { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.side.end { flex: none; }
+.oval { --t: #fff; display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; height: 24px; padding: 0 10px; border-radius: var(--full); font-size: var(--body); font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--t) 22%, transparent); }
+.oval:has(> .ic) { padding-left: var(--s3); }
+.oval.keep { flex: none; }
+.oval.ink { color: color-mix(in srgb, var(--t) 55%, #fff); }
+.ic { display: grid; place-items: center; flex: none; color: color-mix(in srgb, var(--t) 55%, #fff); }
+.ic svg { width: 12px; height: 12px; }
+.name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clock { font-size: var(--title); }
+/* a request is running: sparkles take the gauge's place */
+.ic .spark, .aiwork .ic .still { display: none; }
+.aiwork .ic .spark { display: block; color: color-mix(in srgb, var(--ai) 70%, #fff); }
+.idlename { font-weight: 600; }
+.idletotal { color: var(--muted); font-variant-numeric: tabular-nums; }
+.updot { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; font-size: var(--small); font-weight: 700; color: var(--dark); background: var(--green); }
+/* the dots in the left margin: hold them to move KaizeNotch without opening or closing it */
+.grip { position: absolute; left: 0; top: 0; width: 14px; height: 36px; padding-right: 4px; display: grid; place-items: center; color: var(--muted); opacity: .6; cursor: grab; }
+.grip svg { width: 5px; height: 11px; }
+.grip:hover, .grab .grip, .dragging .grip { opacity: 1; color: var(--text); }
+.grip:active, .dragging #pill { cursor: grabbing; }
+
+/* ---------- the panel ---------- */
+#panel { position: absolute; top: 0; left: 50%; width: 440px; margin-left: -220px; max-height: var(--room, none); padding: var(--s4); display: flex; flex-direction: column; gap: 10px; }
+#panel > .grip { top: 6px; }
+#panel > * { flex: none; }
+/* what scrolls when the screen is small. The room around it (6) lets a tile lift and glow without being cut. */
+#panel > .mid { flex: 0 1 auto; min-height: 60px; margin: -6px -12px; padding: 6px 12px; display: grid; gap: 10px; align-content: start; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .3) transparent; }
+.mid > * { min-width: 0; }
+.now { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.now .fill { flex: 1; min-width: 0; }
+.now .sub { color: var(--muted); font-weight: 400; }
+
+/* buttons */
+.icon { flex: none; display: grid; place-items: center; width: 26px; height: 24px; border-radius: var(--full); background: var(--fill); transition: background var(--quick); }
+.icon:hover { background: var(--fill-hover); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); min-height: 26px; padding: 0 var(--s4); border-radius: var(--full); font-weight: 600; white-space: nowrap; background: var(--fill); transition: background var(--quick); }
+.btn:hover { background: var(--fill-hover); }
+.btn.primary { background: var(--green); color: var(--dark); }
+.btn.primary:hover { background: #5fcf6f; }
+.btn.gold { background: var(--gold); color: var(--dark); }
+.btn.gold:hover { background: #f0ba45; }
+.btn.danger { background: var(--delete); color: #fff; }
+.btn.danger:hover { background: #a91f24; }
+.btn.remove { color: var(--bad); }
+.btn.tiny { min-height: 24px; padding: 0 10px; font-size: var(--small); }
+.btn.on { background: color-mix(in srgb, var(--blue) 45%, transparent); }
+.link { min-height: 24px; padding: 0 var(--s2); border-radius: var(--r1); font-size: var(--small); color: var(--muted); white-space: nowrap; transition: background var(--quick), color var(--quick); }
+.link:hover { color: var(--text); background: var(--fill); }
+
+/* tabs: only the categories scroll; +, People and AI stay at the right */
+.top { display: flex; align-items: center; gap: var(--s2); }
+.tabs { flex: 0 1 auto; min-width: 0; display: flex; gap: var(--s2); overflow-x: auto; scrollbar-width: none; margin: -4px; padding: 4px; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs.more-r { -webkit-mask: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+.tabs.more-l { -webkit-mask: linear-gradient(90deg, transparent, #000 28px); mask: linear-gradient(90deg, transparent, #000 28px); }
+.tabs.more-l.more-r { -webkit-mask: linear-gradient(90deg, transparent, #000 28px calc(100% - 28px), transparent); mask: linear-gradient(90deg, transparent, #000 28px calc(100% - 28px), transparent); }
+.space { flex: 1 0 6px; align-self: stretch; cursor: grab; }
+.tab { --t: var(--c); flex: none; display: inline-flex; align-items: center; height: 24px; border-radius: var(--full); font-weight: 600; background: color-mix(in srgb, var(--c) 20%, transparent); transition: background var(--quick); }
+.tab > button { display: inline-flex; align-items: center; gap: var(--s2); height: 24px; min-width: 28px; padding: 0 var(--s3); border-radius: var(--full); justify-content: center; }
+.tab:hover { background: color-mix(in srgb, var(--c) 38%, transparent); }
+.tab.on { background: color-mix(in srgb, var(--c) 60%, #15161a); }
+.tab.on .ic, .tab.on .level { color: #fff; }
+.tab.on > button:first-child { padding: 0 10px 0 var(--s3); }
+.tab > .cross { min-width: 24px; padding: 0; margin-left: -8px; }
+.tab > .cross svg { width: 9px; height: 9px; }
+.tab > .cross:hover { background: rgba(0, 0, 0, .35); }
+.level { font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--t) 60%, #fff); }
+
+/* tiles */
+.grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s3); }
+.tile { position: relative; min-width: 0; height: 56px; border-radius: var(--r2); background: var(--fill); transition: background var(--quick), box-shadow var(--quick), transform var(--quick); }
+.tile > .main { width: 100%; height: 100%; padding: 0 var(--s1); border-radius: inherit; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; line-height: 1.3; }
+.tile .name { max-width: 100%; font-size: var(--title); font-weight: 600; }
+.tile .sub { font-size: var(--small); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tile .state { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; color: var(--text); }
+.tile .state svg { width: 10px; height: 10px; }
+.tile:hover, .tile:has(:focus-visible) { background: var(--fill-hover); box-shadow: 0 0 0 1.5px var(--c, var(--line)); z-index: 1; }
+.tile:hover { transform: translateY(-1px); }
+/* a name too long for one line (app.js measures) takes two, and the length moves down beside today's time */
+.tile .brief, .tile.long .length { display: none; }
+.tile.long .brief { display: inline; }
+.tile.long .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; font-size: var(--small); line-height: 1.25; }
+/* done today: a tick, its words and an edge; running: filled, with the word */
+.tile.done { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 60%, transparent); }
+.tile.done .state { color: var(--good); }
+.tile.running { background: color-mix(in srgb, var(--green) 32%, transparent); box-shadow: inset 0 0 0 1.5px var(--green); }
+.tile.running .sub { color: var(--text); }
+.tile.done:hover, .tile.done:has(:focus-visible) { box-shadow: 0 0 0 1.5px var(--c); }
+.tile .corner { position: absolute; top: -5px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; color: var(--dark); background: var(--c); opacity: 0; transition: opacity var(--quick); }
+.tile .corner::after { content: ""; position: absolute; inset: -2px; }        /* a little more to aim at */
+.tile .corner.edit { right: -5px; }
+.tile .corner.tick { left: -5px; background: var(--green); }
+.tile .corner svg { width: 11px; height: 11px; }
+.tile:hover .corner, .tile:has(:focus-visible) .corner { opacity: 1; }
+.tile .corner:hover { box-shadow: 0 0 0 2px #fff; }
+.tile.add > .main { color: var(--muted); }
+.tile.add:hover > .main { color: var(--text); }
+.hint { align-self: center; grid-column: span 3; color: var(--muted); }
+
+/* the foot */
+.foot { display: flex; align-items: center; gap: var(--s1); min-height: 24px; margin-bottom: -4px; font-size: var(--small); color: var(--muted); white-space: nowrap; }
+.foot .total { font-variant-numeric: tabular-nums; margin-right: var(--s1); }
+.foot .fill { flex: 1; min-width: 0; }
+.foot .link { display: inline-flex; align-items: center; gap: 5px; }
+.foot .link svg { width: 12px; height: 12px; }
+.foot .link[aria-expanded=true] { color: var(--text); background: var(--fill-hover); }
+.live { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+.say { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--good); font-weight: 600; }
+.problem { color: var(--bad); font-size: var(--small); }
+
+/* the menu behind the dots */
+.menu { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
+.menu button { display: flex; align-items: center; gap: var(--s3); min-width: 0; height: 34px; padding: 0 var(--s4) 0 10px; border-radius: var(--r2); background: var(--fill); text-align: left; transition: background var(--quick); }
+.menu button:hover { background: var(--fill-hover); }
+.menu svg { color: var(--muted); }
+.menu .what { flex: 1; font-weight: 600; white-space: nowrap; }
+.menu .is { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--small); color: var(--muted); white-space: nowrap; }
+
+/* ---------- forms ---------- */
+.form { display: grid; gap: var(--s3); }
+.form h2 { margin: 0; font-size: var(--title); font-weight: 600; }
+.form p { margin: 0; color: var(--muted); }
+.row { display: flex; align-items: center; gap: var(--s3); min-width: 0; min-height: 28px; }
+.row > .label { width: 62px; flex: none; color: var(--muted); }
+.row > .second { width: auto; margin-left: var(--s4); }
+.row > .fill { flex: 1; }
+.check { display: flex; align-items: center; gap: var(--s3); min-height: 24px; cursor: pointer; }
+input[type=checkbox] { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--green); }
+input:not([type=checkbox]), select { flex: 1; min-width: 0; height: 28px; padding: 0 9px; border: 1px solid var(--line); border-radius: var(--r1); background: var(--fill); outline: none; user-select: text; -webkit-user-select: text; }
+select option { background: #222428; color: var(--text); }
+input::placeholder { color: #c0c4ce; opacity: 1; }
+input:not([type=checkbox]):focus, select:focus { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
+.actions { display: flex; align-items: center; gap: var(--s3); padding-top: 2px; }
+.actions .fill { flex: 1; }
+.step { display: inline-flex; align-items: center; gap: 2px; }
+.step b { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; }
+.choices { display: flex; flex-wrap: wrap; gap: var(--s3); }
+.form .note { color: var(--good); font-size: var(--small); }
+.offer { padding: 10px var(--s4); border-radius: var(--r2); background: var(--fill); }
+.praytimes { font-variant-numeric: tabular-nums; color: var(--muted); font-size: var(--small); }
+
+/* ---------- People ---------- */
+.got { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s2) var(--s2) 10px; border-radius: var(--r2); background: color-mix(in srgb, var(--blue) 22%, transparent); }
+.got > .words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.phead { font-size: var(--small); color: var(--muted); padding-bottom: 2px; }
+.plist { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: 190px; overflow-y: auto; margin: 0 -6px; padding: 3px 6px; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .3) transparent; }
+.plist:has(.picked) { max-height: 270px; }
+.prow { display: flex; align-items: center; gap: var(--s3); width: 100%; min-height: 28px; padding: 0 var(--s2); border-radius: var(--r1); text-align: left; white-space: nowrap; }
+.prow.can:hover { background: var(--fill); }
+.prow.picked { background: var(--fill-hover); }
+.prow .face { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: var(--small); font-weight: 700; background: color-mix(in srgb, var(--c, #8a8f9c) 45%, #15161a); }
+.prow .who { flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.prow .doing { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--small); color: var(--muted); }
+.prow .left { font-variant-numeric: tabular-nums; }
+.pnudge { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: 2px 0 var(--s2) var(--s2); font-size: var(--small); color: var(--muted); }
+.pnudge .btn { color: var(--text); padding: 0 9px; }
+.line { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); }
+.line .label { display: inline-flex; align-items: center; gap: var(--s1); margin-right: 2px; }
+.line .label svg { width: 11px; height: 11px; }
+.card { display: grid; gap: var(--s2); padding: var(--s3) 10px; border-radius: var(--r2); background: var(--fill); }
+.card .check { font-size: var(--small); }
+.card p { margin: 0; font-size: var(--small); color: var(--muted); }
+.card select { height: 26px; }
+.split { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); }
+.seg { display: inline-flex; padding: 2px; border-radius: var(--full); background: var(--fill); }
+.seg button { height: 24px; padding: 0 11px; border-radius: var(--full); font-size: var(--small); font-weight: 600; color: var(--muted); transition: background var(--quick), color var(--quick); }
+.seg button:hover { color: var(--text); }
+.seg button.on { color: var(--text); background: color-mix(in srgb, var(--blue) 50%, #15161a); }
+.pallow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); max-height: 86px; overflow-y: auto; margin: -3px; padding: 3px; }
+.pallow input { flex: 1 1 130px; height: 24px; }
+.pchip { display: inline-flex; align-items: center; height: 24px; padding-left: 10px; border-radius: var(--full); font-size: var(--small); font-weight: 600; background: var(--fill-hover); }
+.pchip button { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; }
+.pchip button:hover { background: var(--fill-hover); }
+.pchip svg { width: 8px; height: 8px; }
+.links { display: flex; align-items: center; gap: var(--s1); font-size: var(--small); color: var(--muted); white-space: nowrap; }
+.links > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.empty { color: var(--muted); }
+
+/* ---------- AI ---------- */
+.limits { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s3); }
+.limit { min-width: 0; padding: 7px 10px; border-radius: var(--r2); background: var(--fill); }
+.limit .split { gap: var(--s3); font-weight: 600; }
+.limit .sub { font-size: var(--small); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.level svg { display: inline-block; width: 11px; height: 11px; vertical-align: -1px; margin-right: 3px; }
+
+/* people who ask their system for less motion get none of it; the glow is there, but still */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  .tile:hover, #notch.collapsed.peek #pill { transform: none; }
 }
-
-/* ================= Prayer times =================
-   Ten minutes before a prayer the pill turns golden and counts down to it; at the time it says Now.
-   While something else is running, a small golden moon sits beside the clock instead. */
-#pill.pray .oval.time .clock { color: #f6d58a; }
-#pill.pray .oval.say { animation: oval-beat-gold 1.8s ease-in-out infinite; }
-@keyframes oval-beat-gold { 0%, 100% { transform: scale(1); filter: none; } 50% { transform: scale(1.05); filter: drop-shadow(0 0 6px rgba(224, 165, 38, .7)); } }
-/* the prayer's own oval, between the activity and its clock */
-.oval.mid { flex: none; padding: 0 8px; gap: 4px; }
-.oval.mid .prayclock { font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace; font-size: 12px; color: #f6d58a; }
-#pill.busy .oval.subj { min-width: 44px; }
-.status.pray .clock { color: #f6d58a; background: rgba(224, 165, 38, .16); box-shadow: inset 0 0 0 .75px rgba(224, 165, 38, .4); }
-/* three fields in one row (name, latitude, longitude) must share the form's width, not widen it */
-.form > .row { min-width: 0; }
-.praytimes { font-variant-numeric: tabular-nums; }
-.praytimes b { font-weight: 600; color: var(--text); }
-@media (prefers-reduced-motion: reduce) { #pill.pray .oval.say { animation: none; } }
-
-/* ================= Updates =================
-   The version at the foot of the panel is a button: press it to check. When a newer version is out,
-   a green button beside it opens the download page, and the idle pill carries a small green arrow. */
-.foot .ver { padding: 3px 7px; font-variant-numeric: tabular-nums; }
-.foot .update { color: #07130a; background: var(--green); font-weight: 700; }
-.foot .update:hover { color: #07130a; background: #58d06a; }
-.updot { flex: none; display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; font-size: 10px; font-weight: 800; color: #07130a; background: var(--green); margin-left: 5px; }
-/* the foot never wraps: short labels, the full meaning in each button's tooltip */
-.foot, .foot button, .foot .chip { white-space: nowrap; }
-
-/* ================= Spacing pass =================
-   One scale everywhere: 4 / 6 / 8 / 12. The panel is framed by 12 and its sections sit 8 apart;
-   whatever sits inside an oval or a card keeps the same distance from each of its edges.
-   Only padding, gaps, margins and heights live here: no colours, no type, no motion. */
-/* the pill: the ovals are as far from the sides as from the top and bottom (8) */
-#pill.busy { padding: 0 8px; }
-/* an oval that starts with a picture: the picture is round, so it sits 8 from the edge and the text 10 */
-.oval.subj, .oval.mid { padding: 0 10px 0 8px; gap: 6px; }
-.oval.subj.solo { padding: 0 10px; }
-/* the update arrow is one more item in the idle pill's 8px rhythm (it had 13 on its left, 8 on its right) */
-.updot { margin-left: 0; }
-
-/* the panel: 12 all round, 8 between its sections (the same 8 as between tiles) */
-#panel { padding: 12px; gap: 8px; }
-/* status rows: the ring is 8 from the top, left and bottom; the last button 12 from the right;
-   the buttons belong together, so they stand closer to each other (8) than to the clock (12) */
-.status { padding: 8px 12px 8px 8px; gap: 12px; }
-.status .round + .round { margin-left: -4px; }
-.toprow { gap: 8px; }
-.tile { padding: 10px; }
-.tile .corner { top: 8px; right: 8px; }
-
-/* forms: every row is at least as tall as a button, so rows of text, ticks and fields keep one beat */
-.form { gap: 8px; }
-.form .row { min-height: 24px; }
-.form input[type=checkbox] { margin: 0; flex: none; }      /* the tick lines up with the left edge of the fields */
-.toggle { gap: 8px; }
-.form .actions { gap: 8px; padding-top: 4px; }
-.pillbtn { padding: 6px 12px; }
-/* "Delete" / "Stop sharing" have no background: their text lines up with the labels above */
-.form .actions .pillbtn.danger { padding: 6px 8px; margin-left: -8px; }
-.choices { gap: 8px; }
-.choices button { padding: 6px 12px; }
-
-/* the foot: 8 above and below its line, and everything in it the same height */
-.foot { padding-top: 8px; }
-.foot .chip { padding: 4px 10px; }
-.foot .ver { padding: 4px 8px; }
-.foot .update { padding: 4px 10px; }
-
-/* Start with Windows: the power button next to the quit button, and its one-time offer */
-.power.on { color: var(--green); }
-.power:hover { background: var(--green); color: #07130a; transform: scale(1.15); }
-.power svg { width: 13px; height: 13px; }
-.form.offer { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 45%, transparent); }
-
-/* ---- the pill's grip: hold it to move the pill while the panel stays shut ---- */
-#pill .pgrip { position: absolute; left: 3px; top: 0; bottom: 0; width: 16px; display: grid; place-items: center;
-  color: var(--muted); font-size: 12px; line-height: 1; letter-spacing: -1px; opacity: .5; cursor: grab;
-  transition: opacity .15s ease, color .15s ease, transform .15s ease; }
-#notch.grab #pill .pgrip { opacity: 1; color: var(--text); transform: scale(1.15); }
-#notch.grab #pill, #notch.dragging #pill { cursor: grabbing; }
-#notch.grab #pill { cursor: grab; }
-@media (prefers-reduced-motion: reduce) { #pill .pgrip { transition: none; } #notch.grab #pill .pgrip { transform: none; } }
-
-/* ---- account and People ---- */
-.form input[type=password], .form input[type=email] { flex: 1; min-width: 0; background: rgba(0,0,0,.35); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 5px 8px; font-size: 12px; outline: none; transition: border-color .2s ease, box-shadow .2s ease; }
-.form input[type=password]:focus, .form input[type=email]:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(89, 166, 255, .22); }
-.form .note { color: var(--green); font-size: 11px; }
-.form button[disabled] { opacity: .55; pointer-events: none; }
-.phead { font-size: 11px; color: var(--muted); padding: 2px 2px 4px; }
-.phead b { color: var(--text); }
-.pempty { font-size: 12px; color: var(--muted); padding: 6px 2px; }
-.plist { display: grid; gap: 2px; max-height: 232px; overflow-y: auto; margin: 0 -4px; padding: 0 4px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; }
-.prow { display: grid; grid-template-columns: 26px minmax(0, auto) minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 4px 4px; border-radius: 9px; font-size: 12px; }
-.prow:hover { background: rgba(255,255,255,.05); }
-.pring { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
-  background: conic-gradient(var(--c, var(--muted)) calc(var(--p, 0) * 1%), rgba(255,255,255,.12) 0); }
-.pring i { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 10px; font-weight: 700; background: #17181c; color: var(--text); }
-.pname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pname em { font-style: normal; font-weight: 500; font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 4px; margin-left: 2px; }
-.pwhat { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pleft { font-variant-numeric: tabular-nums; font-weight: 600; }
-.prow.idle .pname { font-weight: 500; color: var(--muted); }
-.prow.running .pwhat { color: var(--c, var(--text)); }
-.foot .links svg { vertical-align: -2px; }
-
-/* the People tab (logged in): the list in place of the activities */
-.people { display: grid; gap: 8px; padding: 2px 2px 0; }
-.people.enter { animation: drop-in .36s var(--spring) backwards; transform-origin: 50% 0; }
-.pshow { font-size: 12px; background: var(--tile); border-radius: 12px; padding: 8px 10px; gap: 8px; }
-.pshow b { font-weight: 600; flex: none; }
-.pshow span { color: var(--muted); line-height: 1.35; }
-.people .problem { color: #ff8c85; font-size: 11px; }
-.plinks { display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--muted); padding: 0 2px; }
-.plinks b { color: var(--text); font-weight: 600; }
-.plinks button { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px 4px; font-size: 11px; }
-.plinks button:hover { color: var(--text); }
-.tab.ptab .swatch svg { width: 13px; height: 13px; }
-@media (prefers-reduced-motion: reduce) { .people.enter { animation: none; } }
-
-/* nudges: tap someone in the list, pick one of the fixed messages */
-.prow.can { cursor: pointer; }
-.prow.picked { background: rgba(89, 166, 255, .14); }
-.pnudge { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 4px 8px 38px; }
-.pnudge button { border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer; color: var(--text); background: rgba(89, 166, 255, .22); transition: transform .15s ease, background .15s ease; }
-.pnudge button:hover { background: rgba(89, 166, 255, .4); transform: scale(1.05); }
-.pnudge button:active { transform: scale(.92); }
-.psound { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted); }
-.psound > span { display: inline-flex; align-items: center; gap: 4px; margin-right: 2px; }
-.psound svg { width: 11px; height: 11px; }
-.pnudge .psound button { padding: 2px 8px; font-size: 10.5px; font-weight: 500; color: var(--muted); background: var(--tile); }
-.pnudge .psound button:hover { background: var(--tile-hover); }
-.pnudge .psound button.on { color: var(--text); background: rgba(89, 166, 255, .22); box-shadow: inset 0 0 0 1px rgba(89, 166, 255, .6); }
-@media (prefers-reduced-motion: reduce) { .pnudge button { transition: none; } .pnudge button:hover, .pnudge button:active { transform: none; } }
-
-/* ---- held and dragged: lit from inside, and app.js bends it with the movement ---- */
-#body { transform-origin: 50% 50%; }
-#notch.dragging #body { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .26), inset 0 0 16px rgba(120, 175, 255, .30); transition: box-shadow .25s ease, border-radius .3s var(--smooth); }
-#notch.dragging #pill .pgrip { opacity: 1; color: var(--text); }
-
-/* who sees me: private / selected / anyone, and the names selected */
-.paud { display: grid; gap: 6px; font-size: 12px; background: var(--tile); border-radius: 12px; padding: 8px 10px; }
-.paudtop { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.paudtop b { font-weight: 600; }
-.seg { display: inline-flex; padding: 2px; border-radius: 999px; background: rgba(255, 255, 255, .08); }
-.seg button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 11px; font-weight: 600; padding: 4px 11px; border-radius: 999px; cursor: pointer; transition: background .18s ease, color .18s ease; }
-.seg button:hover { color: var(--text); }
-.seg button.on { background: rgba(89, 166, 255, .32); color: var(--text); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14); }
-.seg button:focus-visible, .pallow button:focus-visible { outline: 2px solid rgba(89, 166, 255, .9); outline-offset: 1px; }
-.pdesc { color: var(--muted); line-height: 1.35; font-size: 11px; }
-.pdetail { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); cursor: pointer; }
-.pdetail b { font-weight: 600; color: var(--text, inherit); }
-.pdetail input { margin: 0; accent-color: #59a6ff; }
-.pwrite { flex-basis: 100%; display: flex; gap: 6px; }
-.pwrite input { flex: 1; min-width: 0; font: inherit; font-size: 12px; color: var(--text); background: rgba(0, 0, 0, .35); border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; outline: none; }
-.pwrite input:focus { border-color: rgba(89, 166, 255, .7); }
-.phint { flex-basis: 100%; font-size: 10.5px; color: var(--muted); }
-.pgot { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 8px 10px; font-size: 12px; border-radius: 12px; background: rgba(89, 166, 255, .16); }
-.pgot svg { width: 13px; height: 13px; flex: none; color: var(--blue); }
-.pgot span { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
-.pgot button { border: 0; border-radius: 999px; padding: 3px 9px; font-size: 11px; color: var(--text); background: rgba(255, 255, 255, .12); cursor: pointer; }
-/* own words in the pill: as much as fits; the panel shows all of it */
-.oval.say:has(.name) { flex: 0 1 auto; min-width: 0; }
-.pallow { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; max-height: 84px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; }
-.pchip { display: inline-flex; align-items: center; gap: 2px; padding: 2px 3px 2px 9px; border-radius: 999px; background: rgba(89, 166, 255, .2); font-size: 11px; font-weight: 600; }
-.pchip button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; padding: 1px 5px; border-radius: 50%; }
-.pchip button:hover { color: var(--text); background: rgba(255, 255, 255, .14); }
-.pallow input { flex: 1 1 110px; min-width: 110px; border: 1px solid var(--line); background: rgba(0, 0, 0, .25); color: var(--text); border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 11px; outline: none; }
-.pallow input:focus { border-color: rgba(89, 166, 255, .8); }
-.padd { border: 0; border-radius: 999px; padding: 4px 11px; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; color: var(--text); background: rgba(89, 166, 255, .32); }
-.padd:hover { background: rgba(89, 166, 255, .48); }
-.paud button[disabled], .paud input[disabled] { opacity: .55; pointer-events: none; }
-@media (prefers-reduced-motion: reduce) { .seg button { transition: none; } }
-
-/* ================= AI quota and the glow (optional: the owner's own 9router) =================
-   While an AI request runs, the shape glows in the provider's colour (--ai, set by app.js): a halo
-   behind it and a bright rim on it, breathing in and out every 1.6 seconds, as on the Mac. Only
-   opacity moves, so the shadows are drawn once and it stays light on the processor. The window is
-   16px wider than the pill on each side and 18px taller while it glows: the halo ends within that. */
-#halo, #rim { position: absolute; inset: 0; pointer-events: none; opacity: 0; border-radius: 20px; transition: opacity .6s ease; }
-#halo { box-shadow: 0 1px 13px 3px var(--ai, transparent), 0 0 5px 1px var(--ai, transparent); }
-#rim { box-shadow: inset 0 0 0 1.75px color-mix(in srgb, var(--ai, transparent) 88%, #fff), inset 0 0 12px color-mix(in srgb, var(--ai, transparent) 55%, transparent); }
-#notch.docked #halo { border-radius: 0 0 18px 18px; }
-/* at the screen's top edge the rim has no top line: the shape still hangs from the edge */
-#notch.docked #rim { border-radius: 0 0 18px 18px; -webkit-mask: linear-gradient(transparent 1px, #000 16px); mask: linear-gradient(transparent 1px, #000 16px); }
-#notch:not(.collapsed) #halo, #notch:not(.collapsed) #rim { border-radius: 24px; }
-#notch.docked:not(.collapsed) #halo, #notch.docked:not(.collapsed) #rim { border-radius: 0 0 26px 26px; }
-#notch.aiwork #halo, #notch.aiwork #rim { opacity: 1; animation: ai-breathe 1.6s ease-in-out .6s infinite; }
-@keyframes ai-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
-/* leaning toward the mouse the shape is wider, with less room beside it: a tighter halo */
-#notch.collapsed.peek #halo { box-shadow: 0 0 6px 1px var(--ai, transparent); }
-/* held and dragged, the shape bends and the glow cannot follow it */
-#notch.dragging #halo, #notch.dragging #rim { opacity: 0; animation: none; }
-
-/* the quota's picture: a gauge, or (while an AI request runs) sparkles that breathe */
-.oval .ic i { grid-area: 1 / 1; display: grid; }
-.oval .ic .low { color: #ff8c85; }
-.oval .ic .spark { display: none; }
-#notch.aiwork .oval .ic .spark { display: grid; color: var(--ai); animation: ai-spark 1.6s ease-in-out infinite; }
-#notch.aiwork .oval .ic .still { display: none; }
-@keyframes ai-spark { 0%, 100% { opacity: .45; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.1); } }
-.oval.quota { font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--t) 60%, #fff); }
-/* nothing moves while the pill only shows a number */
-#pill.busy.quiet .oval.subj .ic { animation: none; }
-#pill.quiet .oval.say { font-weight: 700; font-variant-numeric: tabular-nums; }
-
-/* the AI tab */
-.tab.ptab b { font-weight: 700; font-variant-numeric: tabular-nums; }
-.tile.limit { cursor: default; }
-.tile.limit .name { font-variant-numeric: tabular-nums; }
-.tile.limit .meta { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 14px; }
-.tile.limit.off .meta { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
-.people.ai, .people.ai .grid > * { min-width: 0; }
-.people.ai { grid-template-columns: minmax(0, 1fr); }
-.aiproblem { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.aiset { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; background: var(--tile); border-radius: 12px; padding: 8px 10px; }
-.aiset label { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.aiset select { min-width: 0; max-width: 220px; background: rgba(0, 0, 0, .4); border: 1px solid var(--line); border-radius: 9px; padding: 4px 8px; font-size: 12px; outline: none; }
-.aiset select:focus { border-color: var(--blue); }
-.aiset input { margin: 0; }
-.plinks button[disabled] { opacity: .55; pointer-events: none; }
-.plinks { white-space: nowrap; }
-/* asked for less motion: the glow is there, but still */
-@media (prefers-reduced-motion: reduce) { #notch.aiwork #halo, #notch.aiwork #rim { opacity: .7; } }

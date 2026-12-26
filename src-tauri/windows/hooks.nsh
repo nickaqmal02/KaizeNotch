@@ -22,7 +22,7 @@
     ReadRegStr $R1 HKCU "${KN_KEY}" "StartupAsked"
     ${If} $R0 == ""
     ${AndIf} $R1 == ""
-      ${If} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION "Open KaizeNotch every time Windows starts?$\n$\nYou can change this any time: the power button at the top right of KaizeNotch, or the tray icon." /SD IDNO IDYES`
+      ${If} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION "Open KaizeNotch every time Windows starts?$\n$\nYou can change this any time: the menu behind the three dots at the bottom right of KaizeNotch, or the tray icon." /SD IDNO IDYES`
         WriteRegStr HKCU "${KN_RUN}" "KaizeNotch" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
       ${EndIf}
       WriteRegStr HKCU "${KN_KEY}" "StartupAsked" "1"

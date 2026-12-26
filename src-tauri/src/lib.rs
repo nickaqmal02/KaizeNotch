@@ -27,15 +27,16 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
 
 // Pill and panel sizes (logical pixels)
-const PILL: (f64, f64) = (220.0, 40.0);
-const PILL_WIDE: (f64, f64) = (300.0, 40.0); // while something runs: room for the two ovals
-const PANEL_WIDTH: f64 = 560.0;
-// The window is larger than the shape it shows (and transparent there): room at the sides and below
-// for the shape to settle on its spring and for its shadow.
-const SIDE: f64 = 16.0;
+const PILL: (f64, f64) = (200.0, 36.0); // until the page has measured what the pill says
+const PILL_MIN_WIDTH: f64 = 120.0; // the page asks for the width it needs, up to the panel's
+const PANEL_WIDTH: f64 = 440.0;
+// The window is a little larger than the shape it shows (and transparent there): room at the sides and
+// below for the shape to settle on its spring, for its ears and for the glow. No more than that: the
+// transparent part can keep clicks from what is under it.
+const SIDE: f64 = 12.0;
 const BELOW_PILL: f64 = 6.0;
-const BELOW_PILL_GLOW: f64 = 18.0; // while an AI request runs: room for the glow around the pill
-const BELOW_PANEL: f64 = 28.0;
+const BELOW_PILL_GLOW: f64 = 12.0; // while an AI request runs: room for the glow around the pill
+const BELOW_PANEL: f64 = 16.0;
 const TRAY_ID: &str = "kaizenotch";
 
 pub struct App {
@@ -384,35 +385,35 @@ fn dismiss_autostart_offer(app: tauri::State<App>) -> State {
     state_of(&app)
 }
 
-// The page asks for room for the panel (with its height) or just the pill. Answers with the height
-// the shape may have (a small screen allows less than was asked).
+// The size of the pill or the panel (without the room around it). The panel is never taller than the
+// screen has room for (small laptops at 150% scaling); the page scrolls inside it then.
+fn shape_size(expanded: bool, height: Option<f64>, width: Option<f64>, room: f64) -> (f64, f64) {
+    if expanded {
+        let tallest = room.clamp(240.0, 640.0);
+        (PANEL_WIDTH, height.unwrap_or(320.0).clamp(80.0, tallest))
+    } else {
+        let w = width.filter(|w| w.is_finite()).unwrap_or(PILL.0);
+        (w.clamp(PILL_MIN_WIDTH, PANEL_WIDTH), PILL.1)
+    }
+}
+
+// The page asks for room for the panel (with its height) or just the pill (with its width). Answers
+// with the height the shape may have (a small screen allows less than was asked).
 #[tauri::command]
 fn set_expanded(
     window: WebviewWindow,
     expanded: bool,
     height: Option<f64>,
-    wide: Option<bool>,
+    width: Option<f64>,
     glow: Option<bool>,
 ) -> f64 {
-    let shape = if expanded {
-        // never taller than the screen it is on (small laptops at 150% scaling); the page scrolls
-        let room = window
-            .current_monitor()
-            .ok()
-            .flatten()
-            .map(|m| m.size().height as f64 / m.scale_factor() - 60.0)
-            .unwrap_or(640.0);
-        (
-            PANEL_WIDTH,
-            height
-                .unwrap_or(320.0)
-                .clamp(120.0, room.clamp(240.0, 640.0)),
-        )
-    } else if wide.unwrap_or(false) {
-        PILL_WIDE
-    } else {
-        PILL
-    };
+    let room = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.size().height as f64 / m.scale_factor() - 60.0)
+        .unwrap_or(640.0);
+    let shape = shape_size(expanded, height, width, room);
     let below = if expanded {
         BELOW_PANEL
     } else if glow.unwrap_or(false) {
@@ -1368,7 +1369,7 @@ pub fn run() {
                 .build(app)?;
 
             let window = app.get_webview_window("notch").expect("notch window");
-            place(&window, PILL);
+            place(&window, (PILL.0 + 2.0 * SIDE, PILL.1 + BELOW_PILL));
             speed::since(&state.folder, "start setup", state.started, true);
             window.show()?;
             watch_hover(window);
@@ -1443,19 +1444,38 @@ mod tests {
     fn the_window_stays_under_its_anchor_and_on_the_screen() {
         let screen = (0, 0, 1920, 1080);
         // pill and panel are both centred under the same point
-        assert_eq!(super::window_origin((960, 6), (220, 40), screen), (850, 6));
-        assert_eq!(super::window_origin((960, 6), (560, 320), screen), (680, 6));
+        assert_eq!(super::window_origin((960, 6), (200, 36), screen), (860, 6));
+        assert_eq!(super::window_origin((960, 6), (440, 320), screen), (740, 6));
         // dragged to the right edge and the bottom: pushed back inside
         assert_eq!(
-            super::window_origin((1900, 1070), (560, 320), screen),
-            (1360, 760)
+            super::window_origin((1900, 1070), (440, 320), screen),
+            (1480, 760)
         );
-        assert_eq!(super::window_origin((5, 500), (220, 40), screen), (0, 500));
+        assert_eq!(super::window_origin((5, 500), (200, 36), screen), (0, 500));
         // a second screen to the left has negative coordinates
         assert_eq!(
-            super::window_origin((-960, 6), (220, 40), (-1920, 0, 1920, 1080)),
-            (-1070, 6)
+            super::window_origin((-960, 6), (200, 36), (-1920, 0, 1920, 1080)),
+            (-1060, 6)
         );
+    }
+
+    // The page draws the shape at these sizes: ui/app.js and ui/style.css say the same numbers
+    #[test]
+    fn the_pill_is_as_wide_as_it_asks_and_the_panel_fits_the_screen() {
+        let size = super::shape_size;
+        assert_eq!(size(false, None, None, 900.0), super::PILL);
+        assert_eq!(size(false, None, Some(263.0), 900.0), (263.0, 36.0));
+        assert_eq!(size(false, None, Some(9000.0), 900.0), (440.0, 36.0));
+        assert_eq!(size(false, None, Some(1.0), 900.0), (120.0, 36.0));
+        assert_eq!(size(false, None, Some(f64::NAN), 900.0), super::PILL);
+        assert_eq!(size(true, Some(231.0), None, 900.0), (440.0, 231.0));
+        assert_eq!(size(true, Some(900.0), None, 900.0), (440.0, 640.0));
+        assert_eq!(size(true, Some(900.0), None, 420.0), (440.0, 420.0));
+        let js = include_str!("../../ui/app.js");
+        assert!(js.contains(&format!("const PANEL_W = {};", super::PANEL_WIDTH)));
+        assert!(js.contains(&format!("const PILL_MIN = {};", super::PILL_MIN_WIDTH)));
+        let css = include_str!("../../ui/style.css");
+        assert!(css.contains(&format!("height: var(--h, {}px)", super::PILL.1)));
     }
 
     #[test]
