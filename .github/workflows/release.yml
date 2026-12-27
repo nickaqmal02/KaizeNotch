@@ -2,38 +2,48 @@
 #   KaizeNotch_<version>_x64_en-US.msi      installer
 #   KaizeNotch_<version>_x64-setup.exe      installer (smaller, no admin needed)
 #   KaizeNotch_<version>_x64_portable.zip   just the .exe, for Scoop
+#   SHA256SUMS.txt                          checksums of the three files
+#
+# Two jobs on purpose. "build" runs code from every npm and Rust dependency, so it only gets a token
+# that can read. "publish" can write, so it runs no code from the repo or its dependencies.
+#
+# Started by hand (Actions > Release > Run workflow) it is a trial: it does everything except publish.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  windows:
+  build:
     runs-on: windows-latest
     timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: src-tauri
-          key: release
+      # No Rust cache here: a release is built from scratch, not from files an earlier run left behind.
       - name: The tag must match the app version
+        id: version
         shell: bash
         run: |
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          if [ "v$VERSION" != "$GITHUB_REF_NAME" ]; then
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$VERSION" != "$GITHUB_REF_NAME" ]; then
             echo "Tag $GITHUB_REF_NAME does not match version $VERSION in tauri.conf.json"; exit 1
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - run: npm ci
       - name: Tests
         run: cargo test
@@ -47,15 +57,48 @@ jobs:
           Copy-Item src-tauri/target/release/kaizenotch.exe portable/KaizeNotch.exe
           Copy-Item LICENSE portable/LICENSE.txt
           Compress-Archive -Path portable/* -DestinationPath "KaizeNotch_${env:VERSION}_x64_portable.zip"
-      - name: Publish the release
+      - name: Put the files in one folder
         shell: bash
+        run: |
+          mkdir files
+          cp "KaizeNotch_${VERSION}_x64_portable.zip" \
+            "src-tauri/target/release/bundle/msi/KaizeNotch_${VERSION}_x64_en-US.msi" \
+            "src-tauri/target/release/bundle/nsis/KaizeNotch_${VERSION}_x64-setup.exe" files/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-files
+          path: files/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-files
+          path: files
+      - name: Checksums
+        working-directory: files
+        run: |
+          sha256sum "KaizeNotch_${VERSION}_x64_portable.zip" "KaizeNotch_${VERSION}_x64_en-US.msi" \
+            "KaizeNotch_${VERSION}_x64-setup.exe" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        working-directory: files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum KaizeNotch_${VERSION}_x64_portable.zip src-tauri/target/release/bundle/msi/*.msi src-tauri/target/release/bundle/nsis/*.exe | sed 's|src-tauri/target/release/bundle/[a-z]*/||' > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --title "KaizeNotch $VERSION" --generate-notes \
-            src-tauri/target/release/bundle/msi/*.msi \
-            src-tauri/target/release/bundle/nsis/*.exe \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "KaizeNotch $VERSION" --generate-notes \
+            "KaizeNotch_${VERSION}_x64_en-US.msi" \
+            "KaizeNotch_${VERSION}_x64-setup.exe" \
             "KaizeNotch_${VERSION}_x64_portable.zip" \
             SHA256SUMS.txt
