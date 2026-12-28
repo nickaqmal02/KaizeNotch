@@ -312,6 +312,10 @@ impl Sync {
             if !self.is_on() {
                 break;
             }
+            // (someone else may have logged in since the last hundred)
+            if account.login().as_ref() != Some(&self.saved().login) {
+                return Err("You logged out while syncing.".into());
+            }
             let said = account
                 .sessions(
                     reqwest::Method::PUT,

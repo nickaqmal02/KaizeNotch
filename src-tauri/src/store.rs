@@ -287,7 +287,12 @@ impl Store {
     pub fn rows_to_send(&self) -> std::io::Result<Vec<serde_json::Value>> {
         let subjects = self.load_subjects();
         let number = |r: &HashMap<String, String>, k: &str| r.get(k)?.parse::<f64>().ok();
-        let rows = rows_of(&self.sessions_text()?);
+        let file = self.sessions_text()?;
+        let columns = columns_of(&file);
+        if !columns.is_empty() && columns != CSV_HEADER.trim() && !OLD_HEADERS.contains(&columns) {
+            return Err(odd_file("has other columns than KaizeNotch writes"));
+        }
+        let rows = rows_of(&file);
         let ready = rows
             .iter()
             .filter_map(|r| {
@@ -353,7 +358,7 @@ impl Store {
             "\n"
         };
         let first = before.lines().next().unwrap_or("");
-        let columns = first.trim_start_matches('\u{feff}').trim();
+        let columns = columns_of(&before);
         if columns != CSV_HEADER.trim() {
             // no file yet, or one from before categories or choices: a full first line. (A row that is short
             // of the last columns reads as before.)
@@ -437,6 +442,11 @@ pub fn project() -> CustomCategory {
         icon: "star".into(),
         color: "#8e6be8".into(),
     }
+}
+
+fn columns_of(file: &str) -> &str {
+    let first = file.lines().next().unwrap_or("");
+    first.trim_start_matches('\u{feff}').trim()
 }
 
 fn odd_file(what: &str) -> std::io::Error {
@@ -624,7 +634,7 @@ mod tests {
         ansi.extend(b"x,\"Caf\xe9\"\n");
         for odd in [ansi, b"subject,id\nSQL,1\n".to_vec()] {
             fs::write(s.sessions_path(), &odd).unwrap();
-            assert!(s.add_rows(&rows).is_err());
+            assert!(s.add_rows(&rows).is_err() && s.rows_to_send().is_err());
             assert_eq!(fs::read(s.sessions_path()).unwrap(), odd);
         }
     }
