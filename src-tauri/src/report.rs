@@ -389,7 +389,19 @@ fn heat(cards: &[Card], today: NaiveDate) -> Value {
 
 pub fn build(store: &Store, for_sharing: bool, now: DateTime<Local>) -> Value {
     let subjects = store.load_subjects();
-    let cats = categories(&store.load_categories());
+    // ...and Project, from the sessions a Mac synced
+    let mut custom = store.load_categories();
+    let project = crate::store::project();
+    if store.folder.join("sync.json").exists()
+        && !custom.iter().any(|c| c.key == project.key)
+        && store
+            .read_rows()
+            .iter()
+            .any(|r| r.get("category").is_some_and(|k| k.trim() == project.key))
+    {
+        custom.push(project);
+    }
+    let cats = categories(&custom);
     let cat_keys: HashSet<String> = cats.iter().map(|c| c.key.clone()).collect();
     let rows = load_rows(store, &subjects, &cat_keys);
     let today = now.date_naive();
