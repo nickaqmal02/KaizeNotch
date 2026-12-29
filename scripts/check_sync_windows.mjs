@@ -1,6 +1,7 @@
 // Uses the installed Windows app as a person would, with syncing on, against a stand-in for the service on
 // this computer. No account, no internet, and a data folder of its own. Windows only (it drives WebView2).
 //   node scripts/check_sync_windows.mjs <path to kaizenotch.exe>     pictures in dist/sync
+// (as an administrator WebView2 takes the port from the registry only: see .github/workflows/ci.yml)
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

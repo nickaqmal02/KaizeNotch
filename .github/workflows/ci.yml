@@ -64,6 +64,10 @@ jobs:
         run: |
           $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          # lets the script click in the app's window (this machine is an administrator, so WebView2 ignores the variable)
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name 'kaizenotch.exe' -Value '--remote-debugging-port=9333' -Force | Out-Null
           node scripts/check_sync_windows.mjs "$env:LOCALAPPDATA\KaizeNotch\kaizenotch.exe"
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
