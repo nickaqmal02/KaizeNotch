@@ -58,6 +58,20 @@ jobs:
       - run: npm ci
       - name: Build the app and its installers (.msi and setup .exe)
         run: npx tauri build
+      - name: Install it, and sync sessions as a person would (with a stand-in for the service)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          node scripts/check_sync_windows.mjs "$env:LOCALAPPDATA\KaizeNotch\kaizenotch.exe"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: sync-pictures
+          path: dist/sync/
+          retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: KaizeNotch-windows
