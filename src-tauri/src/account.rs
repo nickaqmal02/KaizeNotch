@@ -317,6 +317,9 @@ struct Saved {
     // when the newest nudge that was already announced was sent (the server's clock, seconds)
     #[serde(default)]
     nudge_seen: i64,
+    // a new one for each log in, so that syncing (sync.rs) does not go on under another one
+    #[serde(default)]
+    login: String,
 }
 
 fn anyone() -> String {
@@ -673,6 +676,7 @@ impl Account {
                 custom: me["custom"].as_bool().unwrap_or(false),
                 voice: me["voice"].as_bool().unwrap_or(false),
                 nudge_seen: 0,
+                login: uuid::Uuid::new_v4().to_string(),
             });
             i.access = Some((access.to_string(), expiry(auth)));
         }
@@ -758,6 +762,15 @@ impl Account {
         {
             return Err(Problem::new("network", ""));
         }
+        // the synced sessions first: once the account is gone nobody can delete them any more
+        // (closing: nor may another device add any in the minutes until its key is refused)
+        match self
+            .sessions(reqwest::Method::DELETE, "sessions?closing=1", None)
+            .await
+        {
+            Err(p) if p.kind != "gone" => return Err(p),
+            _ => {}
+        }
         // a username that was changed is given up too (best effort: an unknown route is fine)
         let _ = self
             .people_call(reqwest::Method::DELETE, "people/name", None, &token)
@@ -781,7 +794,8 @@ impl Account {
         body: Option<Value>,
         token: &str,
     ) -> Result<Value, ApiError> {
-        let (started, what) = (Instant::now(), format!("{method} {path}"));
+        let step = path.split('?').next().unwrap_or(path);
+        let (started, what) = (Instant::now(), format!("{method} {step}"));
         let result = self.people_call_once(method, path, body, token).await;
         // "ok" means the service answered (also with a no): the time is the service's speed
         let reached = !matches!(result, Err(ApiError::Other));
@@ -813,6 +827,54 @@ impl Account {
             409 => Err(ApiError::NotShown),
             429 => Err(ApiError::TooSoon),
             _ => Err(ApiError::Other),
+        }
+    }
+
+    // Which log in this is; None when nobody is logged in
+    pub fn login(&self) -> Option<String> {
+        let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        i.saved.as_ref().map(|s| s.login.clone())
+    }
+
+    // Synced sessions (sync.rs): a person's own, on all their devices. A key the service no longer takes is
+    // renewed once.
+    pub async fn sessions(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, Problem> {
+        let mut again = true;
+        loop {
+            let Some(token) = self.access().await else {
+                let signed_in = self.inner.lock().unwrap().saved.is_some();
+                return Err(if signed_in {
+                    Problem::new("network", "")
+                } else {
+                    Problem::plain("Log in again first.")
+                });
+            };
+            return match self
+                .people_call(method.clone(), path, body.clone(), &token)
+                .await
+            {
+                Ok(said) => Ok(said),
+                Err(ApiError::SignedOut) => {
+                    self.inner.lock().unwrap().access = None;
+                    if std::mem::take(&mut again) {
+                        continue;
+                    }
+                    Err(Problem::plain("Log in again first."))
+                }
+                Err(ApiError::Gone) => Err(Problem {
+                    kind: "gone".into(),
+                    text: "Syncing is not available yet. Try again later.".into(),
+                }),
+                Err(ApiError::TooSoon) => Err(Problem::plain(
+                    "That was a lot for one day. It goes on tomorrow.",
+                )),
+                Err(_) => Err(Problem::new("network", "")),
+            };
         }
     }
 
@@ -1287,6 +1349,92 @@ impl Account {
 fn expiry(auth: &Value) -> Instant {
     let secs = auth["ExpiresIn"].as_u64().unwrap_or(3600);
     Instant::now() + Duration::from_secs(secs.saturating_sub(60).max(30))
+}
+
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+
+    // ---- a stand-in for both services: answers in the order of `script`, and keeps what was asked ----
+
+    pub type Script = Vec<(&'static str, u16, Value)>;
+    pub type Asked = std::sync::Arc<Mutex<Vec<(String, Value)>>>;
+
+    // One line of the script: the route ("InitiateAuth", "PUT people/me"), the HTTP status, the answer
+    pub fn stand_in(script: Script) -> (String, Asked) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked: Asked = Default::default();
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            for (route, status, answer) in script {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut line, mut size, mut action) = (String::new(), 0, String::new());
+                reader.read_line(&mut line).unwrap();
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap();
+                    let header = header.trim().to_string();
+                    let Some((name, value)) = header.split_once(": ") else {
+                        break;
+                    };
+                    match name.to_lowercase().as_str() {
+                        "content-length" => size = value.parse().unwrap(),
+                        "x-amz-target" => action = value.rsplit('.').next().unwrap().into(),
+                        _ => {}
+                    }
+                }
+                let mut body = vec![0; size];
+                reader.read_exact(&mut body).unwrap();
+                let mut words = line.split(' ');
+                let what = if action.is_empty() {
+                    let method = words.next().unwrap();
+                    format!("{method} {}", words.next().unwrap().trim_start_matches('/'))
+                } else {
+                    action
+                };
+                let known = what == route;
+                log.lock()
+                    .unwrap()
+                    .push((what, serde_json::from_slice(&body).unwrap_or(Value::Null)));
+                let (status, text) = if known {
+                    (status, answer.to_string())
+                } else {
+                    (500, format!("expected {route}"))
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                )
+                .unwrap();
+            }
+        });
+        (url, asked)
+    }
+
+    pub fn wait<T>(work: impl std::future::Future<Output = T>) -> T {
+        tauri::async_runtime::block_on(work)
+    }
+
+    // Someone who is logged in, with a key that is still good
+    pub fn logged_in(script: Script) -> (tempfile::TempDir, Account, Asked) {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, asked) = stand_in(script);
+        let mut a = Account::new(url.clone(), dir.path().to_path_buf()).unwrap();
+        a.signin = url;
+        {
+            let mut i = a.inner.lock().unwrap();
+            i.saved = Some(Saved {
+                username: "test_user_sync".into(),
+                ..Saved::default()
+            });
+            i.access = Some(("t".into(), Instant::now() + Duration::from_secs(600)));
+        }
+        (dir, a, asked)
+    }
 }
 
 #[cfg(test)]

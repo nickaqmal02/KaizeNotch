@@ -30,6 +30,7 @@ const ui = {
   people: false,                        // the People form: log in or sign up, then the list
   acct: { mode: "login", name: "", email: "", password: "", code: "", problem: "", note: "", busy: false, sure: false, stuck: false },
 };
+let sync = { on: false, last: 0, problem: null, busy: false };       // from Rust: sessions on my other devices
 let account = { available: false, signedIn: false, show: false };   // from Rust: signedIn, username, show
 let people = null, peopleProblem = "", peopleSkew = 0;              // the list, and the server's clock minus ours (seconds)
 let share = { available: false, state: "off" };   // from Rust: state off | working | on, url, updated, error
@@ -981,6 +982,20 @@ setInterval(loadPeople, 6000);
 // the countdowns move every second without redrawing the form
 setInterval(() => { const box = onPeople() && !pressing && document.getElementById("peopleBox"); if (box && !writingNudge()) redraw(box, peopleRowsHTML()); }, 1000);
 
+// My sessions on my other devices: the switch, what it does, and how it went
+function syncHTML(busy) {
+  const ago = Math.round((Date.now() - sync.last) / 60000);
+  const how = sync.problem ? sync.problem : sync.busy ? "Syncing…" : !sync.last ? "" : ago < 1 ? "Synced just now." : ago < 60 ? `Synced ${ago} min ago.` : "Synced " + new Date(sync.last).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) + ".";
+  return `<label class="check"><input type="checkbox" id="syncOn" ${sync.on ? "checked" : ""}${busy}> Sync my sessions with my other devices</label>
+    ${ui.syncOff ? `<div class="actions"><span class="fill">Off here. Delete the copy online too? (A device that still syncs puts it back.)</span>${btn("synckeep", "Keep it", "", busy)}${btn("syncforget", "Delete it", "remove", busy)}</div>`
+      : `<p>${sync.on ? "Each device needs this switched on." : "Finished sessions (activity, category and times) are kept with your account, for you only."} ${esc(how)}${sync.on && sync.refused ? ` ${sync.refused} could not be synced.` : ""}</p>`}`;
+}
+async function setSync(on, forget) {
+  ui.syncOff = false;
+  await acct(async () => { try { sync = await invoke("sync_set", { on, forget }); } catch (err) { sync = await invoke("sync_info"); throw err; } });
+  if (!on && !forget && !ui.acct.problem) { ui.syncOff = true; render(); }
+}
+
 function peopleFormHTML() {
   const a = ui.acct, busy = a.busy ? " disabled" : "", working = (text) => a.busy ? "Working…" : text;
   const problem = a.problem ? problemHTML(a.problem) : a.note ? `<div class="note" role="status">${esc(a.note)}</div>` : "";
@@ -991,6 +1006,7 @@ function peopleFormHTML() {
     return form(`Logged in as ${esc(account.username)}`, "",
       `<div class="row"><label class="label" for="acNew">Username</label><input type="text" id="acNew" maxlength="20" placeholder="3 to 20 letters, digits or _" value="${esc(name)}" autocomplete="off" spellcheck="false"${busy}>${btn("acrename", "Change", "", busy || (same ? " disabled" : ""))}</div>
       <p>A new username is what other people see. You still log in with your email or your first username.</p>
+      ${syncHTML(busy)}
       <p>Logging out takes you off the People list and makes this computer forget the account. You can log in again any time.</p>`,
       a.sure ? `${btn("acdelete", "Delete account", "danger", busy)}<b class="fill">Delete your account for good?</b>${btn("acnotsure", "Keep it")}`
         : `${btn("acsure", "Delete…", "remove", ' title="Delete this account"')}${FILL}${btn("cancel", "Close")}${btn("aclogout", a.stuck ? "Log out anyway" : "Log out", "", busy)}`);
@@ -1466,14 +1482,17 @@ document.addEventListener("click", async (ev) => {
       break;
     case "people": {
       cancelEdit();
-      ui.acct.problem = ui.acct.note = ""; ui.acct.stuck = false;
+      ui.acct.problem = ui.acct.note = ""; ui.acct.stuck = false; ui.syncOff = false;
       account = await invoke("account_info");
+      sync = await invoke("sync_info");
       // logged in: the menu's button goes to the People tab; "Account" on that tab opens the form
       if (account.signedIn && !el.closest(".links")) { ui.tab = PEOPLE_TAB; render(); loadPeople(); break; }
       ui.people = true;
       render();
       break;
     }
+    case "synckeep": ui.syncOff = false; render(); break;
+    case "syncforget": await setSync(false, true); break;
     case "nudgepick": ui.acct.problem = ""; ui.nudgeText = ""; ui.nudgeTo = ui.nudgeTo === el.dataset.name ? null : el.dataset.name; render();
       { const box = document.querySelector("#panel .pnudge"); if (box) box.scrollIntoView({ block: "nearest" }); } break;
     case "nudgetext": await sendOwn(el.dataset.name); break;
@@ -1548,6 +1567,7 @@ document.addEventListener("change", async (ev) => {
   if (ev.target.id === "editHabit") ui.edit.isHabit = ev.target.checked;
   if (ev.target.id === "aiPick") { ev.target.blur(); nine = await invoke("nine_on_pill", { choice: ev.target.value }); render(); }
   if (ev.target.id === "aiGlow") { nine = await invoke("nine_glow", { on: ev.target.checked }); render(); }
+  if (ev.target.id === "syncOn") await setSync(ev.target.checked, false);
   if (ev.target.id === "autoOn") await setStartup(ev.target.checked);
   if (ev.target.id === "allowCustom") {
     const on = ev.target.checked;
@@ -1718,6 +1738,12 @@ invoke("is_docked").then(setDocked).catch(() => {});
 // Sharing was changed in the tray menu, or a page that had to go is gone: a button being pressed is not
 // rebuilt under the mouse, and half-typed words stay
 listen("share", (e) => { share = e.payload; if (!ui.open || pressing || (typing() && !ui.sharing)) renderPill(); else render(); });
+// Sessions of my other devices came in: today's minutes and ticks change with them
+listen("sync", async (e) => {
+  sync = e.payload.sync;
+  if (e.payload.added) S = await invoke("get_state").catch(() => S);
+  if (!ui.open || pressing || typing()) renderPill(); else render();
+});
 // Start with Windows was changed in the tray menu: the panel picks it up
 listen("autostart", () => refreshState());
 

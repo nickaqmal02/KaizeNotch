@@ -11,6 +11,7 @@ pub mod report;
 pub mod share;
 pub mod speed;
 pub mod store;
+pub mod sync;
 
 use chrono::Local;
 use serde::Serialize;
@@ -43,6 +44,7 @@ pub struct App {
     folder: PathBuf,
     share: Option<Arc<Share>>,
     account: Option<Arc<account::Account>>, // optional log in and the People list
+    sync: Arc<sync::Sync>,                  // optional: sessions on all of a person's devices
     ninerouter: Arc<ninerouter::NineRouter>, // optional: AI quota from the owner's own 9router
     placement: Mutex<Placement>,
     glass: Mutex<bool>, // see-through background (tray menu > Transparent); kept in settings.json
@@ -372,6 +374,7 @@ fn log_session(
     if session.actual_min >= 1.0 || session.completed {
         data_changed(&handle); // quick taps don't change the report enough to upload
     }
+    sync_if_due(&handle);
     Ok(state_of(&app))
 }
 
@@ -615,6 +618,63 @@ fn nudge_sound_try(sound: i64) {
     }
 }
 
+// MARK: sessions on all of a person's devices (optional)
+
+fn sync_json(app: &App) -> serde_json::Value {
+    app.sync.view()
+}
+
+// A new session goes out at once; the others' are looked for every few minutes
+fn sync_if_due(handle: &AppHandle) {
+    let app = handle.state::<App>();
+    let signed_in = app
+        .account
+        .as_ref()
+        .is_some_and(|a| a.view()["signedIn"] == true);
+    if signed_in && app.sync.is_due(&app.store()) {
+        let handle = handle.clone();
+        tauri::async_runtime::spawn(async move { sync_now(&handle).await });
+    }
+}
+
+async fn sync_now(handle: &AppHandle) {
+    let (sync, account, folder) = {
+        let app = handle.state::<App>();
+        (app.sync.clone(), app.account.clone(), app.folder.clone())
+    };
+    let Some(account) = account else { return };
+    let added = sync
+        .run(&account, || Box::new(Store::new(&folder)))
+        .await
+        .unwrap_or(0); // a problem is in its view
+    if added > 0 {
+        data_changed(handle);
+    }
+    let _ = handle.emit(
+        "sync",
+        serde_json::json!({"added": added, "sync": sync.view()}),
+    );
+}
+
+#[tauri::command]
+fn sync_info(app: tauri::State<App>) -> serde_json::Value {
+    sync_json(&app)
+}
+
+// On: fetches and sends right away. Off: this computer stops; forget: the copy online is deleted too.
+#[tauri::command]
+async fn sync_set(handle: AppHandle, on: bool, forget: bool) -> Result<serde_json::Value, String> {
+    let sync = handle.state::<App>().sync.clone();
+    let account = the_account(&handle)?;
+    if on {
+        sync.switch_on(&account).await;
+        sync_now(&handle).await;
+    } else {
+        sync.switch_off(&account, forget).await?;
+    }
+    Ok(sync.view())
+}
+
 // MARK: account and People (optional)
 
 fn account_json(app: &App) -> serde_json::Value {
@@ -704,7 +764,8 @@ async fn account_log_out(handle: AppHandle, anyway: bool) -> Result<serde_json::
 #[tauri::command]
 async fn account_delete(handle: AppHandle) -> Result<serde_json::Value, String> {
     let a = the_account(&handle)?;
-    a.delete_account().await.map_err(|p| p.text)?;
+    let sync = handle.state::<App>().sync.clone();
+    sync.delete_account(&a).await.map_err(|p| p.text)?;
     Ok(a.view())
 }
 
@@ -1295,6 +1356,7 @@ pub fn run() {
             autostart_choice: Mutex::new(autostart::Choice::load(&folder)),
             started,
             page_marked: std::sync::atomic::AtomicBool::new(false),
+            sync: Arc::new(sync::Sync::new(&folder)),
             folder,
             share,
             account,
@@ -1347,6 +1409,8 @@ pub fn run() {
             account_detail,
             account_voice,
             account_custom,
+            sync_info,
+            sync_set,
             speed_page_ready,
             people_list,
             people_nudge,
@@ -1408,6 +1472,16 @@ pub fn run() {
                 }
             });
             tauri::async_runtime::spawn(n.keep_fresh());
+            // sessions of this person's other devices
+            {
+                let handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        sync_if_due(&handle);
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                });
+            }
             // someone who is shown in the People list can be nudged: look every so often, tell the pill
             if let Some(account) = state.account.clone() {
                 let handle = handle.clone();

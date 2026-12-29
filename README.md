@@ -131,7 +131,7 @@ KaizeNotch can open by itself when you sign in to Windows. It never switches thi
 
 ## Your data
 
-Everything stays on your computer, in plain files:
+Everything stays on your computer, in plain files (unless you share your report or switch on [syncing](#your-sessions-on-all-your-devices)):
 
 | | Folder |
 |---|---|
@@ -141,8 +141,25 @@ Everything stays on your computer, in plain files:
 `subjects.json` (activities), `categories.json` (your tabs), `study_sessions.csv` (one row per
 session), `report.html` (the report, rebuilt after every session), `window.json` (where you dragged the pill)
 `prayer.json` (your place and method for prayer times), `autostart.json` (whether you were asked about starting with Windows),
-`ninerouter.json` (your 9router's address and what to show, if you connected one)
+`ninerouter.json` (your 9router's address and what to show, if you connected one), `sync.json` (whether you sync, and what was synced)
 and `speed.jsonl` (the speed log, below).
+
+### Your sessions on all your devices
+
+Off until you switch it on: log in, then **Account → Sync my sessions with my other devices**. Do the same
+on each computer and phone that should take part.
+
+- Finished sessions are synced: activity, category, choice and times. Not the list of activities, and not a
+  timer that is still running. The time of a category you made yourself counts as Academic on a device that
+  does not have it: add a category with the same name there.
+- Logging out ends syncing on this device. Its sessions stay on it, and go to the account you next switch it on for.
+- They are kept with your account, and only a log in of that account can read them.
+- Nothing you have is changed or removed: each device only adds the sessions it does not have. The first
+  time, a copy of your file is kept as `study_sessions.before-sync.csv`.
+- A new session goes out at once; the others are looked for every five minutes while the app is open.
+- Switching it off keeps your sessions here, and asks whether the copy online should be deleted. A device
+  that still syncs puts its own sessions back there, so switch it off on those first.
+- Deleting your account deletes the copy online too.
 
 ### Speed log
 
