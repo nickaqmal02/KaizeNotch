@@ -60,7 +60,13 @@ async function start() {
   spawn(exe, [], { detached: true, stdio: "ignore", env: { ...process.env, KAIZENOTCH_DATA: data, KAIZENOTCH_API: `http://127.0.0.1:${PORT}`, KAIZENOTCH_SIGNIN: `http://127.0.0.1:${PORT}`,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG}` } }).unref();
   const target = await until(() => fetch(`http://127.0.0.1:${DEBUG}/json`).then((r) => r.json()).then((l) => l.find((t) => t.type === "page" && t.url.includes("index.html"))).catch(() => null), 60);
-  if (!target) throw new Error("the app did not open");
+  if (!target) {
+    const tell = (c) => { try { return execFileSync("powershell", ["-NoProfile", "-Command", c]).toString().trim().slice(0, 6000); } catch (e) { return String(e); } };
+    console.log("pages:", await fetch(`http://127.0.0.1:${DEBUG}/json`).then((r) => r.text()).catch((e) => String(e.cause || e)));
+    console.log(tell("Get-CimInstance Win32_Process | ? { $_.Name -match 'kaizenotch|msedgewebview2' } | % { \"$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)\" }"));
+    console.log(tell(`Get-ChildItem '${data}' | Select-Object Name,Length | Out-String; Get-Content '${join(data, "speed.jsonl")}' -Tail 5`));
+    throw new Error("the app's page could not be reached");
+  }
   const ws = new WebSocket(target.webSocketDebuggerUrl), waiting = new Map();
   await new Promise((r, no) => { ws.onopen = r; ws.onerror = no; });
   let n = 0;
