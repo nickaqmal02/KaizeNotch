@@ -5,7 +5,7 @@ Hover the pill to open it, tap an activity to start, tick off habits, and open a
 
 *Kaizen* (改善) means small steady improvement: 1% better every day.
 
-KaizeNotch is the Windows version of [StudyNotch](https://github.com/nickaqmal02/ApexAgent) (which lives
+KaizeNotch is the Windows version of [KaizeNotch for macOS](https://github.com/nickaqmal02/KaizeNotch-Mac) (which lives
 in the MacBook notch). Both keep the same files, so a data folder can move between them.
 
 ## Install on Windows
